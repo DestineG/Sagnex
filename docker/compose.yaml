@@ -66,6 +66,7 @@ services:
   caddy:
     image: caddy:2.10-alpine
     restart: unless-stopped
+    user: "${SAGNEX_CADDY_USER:-0:0}"
     depends_on:
       api:
         condition: service_healthy

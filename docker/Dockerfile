@@ -18,6 +18,7 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY apps/api/package.json apps/api/package.json
 COPY apps/web/package.json apps/web/package.json
 COPY packages/contracts/package.json packages/contracts/package.json
+COPY packages/cli/package.json packages/cli/package.json
 RUN pnpm install --frozen-lockfile --registry="${SAGNEX_NPM_REGISTRY}"
 
 COPY . .

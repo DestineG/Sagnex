@@ -1,4 +1,4 @@
-import type { EventStatus } from '@sagnex/contracts';
+import type { EventPriority, EventStatus } from '@sagnex/contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Archive, ArchiveRestore, Copy, MoreHorizontal, Plus, Search, Trash2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
@@ -9,15 +9,18 @@ import { CopyEventDialog } from '../components/CopyEventDialog';
 import { EventFormDialog } from '../components/EventFormDialog';
 import { EventTagSummary } from '../components/EventTagSummary';
 import { LabelPicker } from '../components/LabelPicker';
+import { PriorityBadge } from '../components/PriorityBadge';
 import { StatusOverviewGraph } from '../components/StatusOverviewGraph';
 
 type StatusFilter = 'all' | EventStatus | 'archived';
+type PriorityFilter = 'all' | EventPriority;
 
 export function EventsPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState<StatusFilter>('all');
+  const [priority, setPriority] = useState<PriorityFilter>('all');
   const [labelId, setLabelId] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
   const [copyTarget, setCopyTarget] = useState<{ id: string; title: string } | null>(null);
@@ -27,10 +30,11 @@ export function EventsPage() {
   const events = useMemo(() => allEvents.filter((event) => {
     if (status === 'archived' ? !event.archivedAt : event.archivedAt) return false;
     if (status !== 'all' && status !== 'archived' && event.status !== status) return false;
+    if (priority !== 'all' && event.priority !== priority) return false;
     if (labelId && !event.labels.some((label) => label.id === labelId)) return false;
     const haystack = `${event.title} ${event.description} ${event.labels.map((label) => label.name).join(' ')}`.toLocaleLowerCase();
     return haystack.includes(search.trim().toLocaleLowerCase());
-  }), [allEvents, labelId, search, status]);
+  }), [allEvents, labelId, priority, search, status]);
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['events'] });
   const createEvent = useMutation({ mutationFn: api.createEvent, onSuccess: async (event) => { await refresh(); setCreateOpen(false); navigate(`/events/${event.id}`, { state: { returnTo: '/events' } }); } });
   const copyEvent = useMutation({ mutationFn: ({ id, input }: { id: string; input: Parameters<typeof api.copyEvent>[1] }) => api.copyEvent(id, input), onSuccess: async (event) => { await refresh(); setCopyTarget(null); navigate(`/events/${event.id}`, { state: { returnTo: '/events' } }); } });
@@ -50,11 +54,17 @@ export function EventsPage() {
       <div className="segmented" aria-label="状态筛选">
         {([['all','全部'],['creating','创建中'],['ready','待开始'],['in_progress','进行中'],['paused','已暂停'],['awaiting_progress','待推进'],['completed','已完成'],['archived','已归档']] as const).map(([value, label]) => <button key={value} type="button" className={status === value ? 'selected' : ''} onClick={() => setStatus(value)}>{label}</button>)}
       </div>
+      <select className="priority-filter-select" aria-label="优先级筛选" value={priority} onChange={(event) => setPriority(event.target.value as PriorityFilter)}>
+        <option value="all">全部优先级</option>
+        <option value="high">高优先级</option>
+        <option value="medium">中优先级</option>
+        <option value="low">低优先级</option>
+      </select>
       <div className="filter-label-picker"><LabelPicker labels={labels} selectedIds={labelId ? [labelId] : []} onChange={(ids) => setLabelId(ids.at(-1) ?? '')} ariaLabel="标签筛选" placeholder="全部标签" /></div>
     </div>
     {isLoading ? <div className="empty-state">正在加载...</div> : events.length === 0 ? <div className="empty-state">没有符合条件的事件</div> : <div className="event-tile-grid">
-      {events.map((event) => <article className="event-tile" key={event.id} tabIndex={0} onClick={() => navigate(`/events/${event.id}`, { state: { returnTo: '/events' } })} onKeyDown={(keyEvent) => { if (keyEvent.key === 'Enter' && keyEvent.target === keyEvent.currentTarget) navigate(`/events/${event.id}`, { state: { returnTo: '/events' } }); }}>
-        <header className="event-tile-head"><strong>{event.title}</strong><span className={`status-badge status-${event.status}`}>{eventStatusText[event.status]}</span></header>
+      {events.map((event) => <article className={`event-tile priority-${event.priority}`} key={event.id} tabIndex={0} onClick={() => navigate(`/events/${event.id}`, { state: { returnTo: '/events' } })} onKeyDown={(keyEvent) => { if (keyEvent.key === 'Enter' && keyEvent.target === keyEvent.currentTarget) navigate(`/events/${event.id}`, { state: { returnTo: '/events' } }); }}>
+        <header className="event-tile-head"><div className="event-tile-title-row"><strong>{event.title}</strong><PriorityBadge priority={event.priority} /></div><span className={`status-badge status-${event.status}`}>{eventStatusText[event.status]}</span></header>
         <p className="event-tile-description">{event.description || '暂无简介'}</p>
         <EventTagSummary labels={event.labels} className="event-tile-tags" />
         <StatusOverviewGraph tasks={event.previewTasks} dependencies={event.previewDependencies} onTaskClick={(taskId) => navigate(`/events/${event.id}?task=${taskId}`, { state: { returnTo: '/events' } })} />

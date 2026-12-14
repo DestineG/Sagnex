@@ -16,6 +16,12 @@ export const eventStatusSchema = z.enum([
   'completed'
 ]);
 
+export const eventPrioritySchema = z.enum([
+  'high',
+  'medium',
+  'low'
+]);
+
 export const labelIconValues = [
   'tag',
   'book-open',
@@ -96,6 +102,7 @@ export const eventSummarySchema = z.object({
   id: z.string().uuid(),
   title: z.string(),
   description: z.string(),
+  priority: eventPrioritySchema.default('medium'),
   status: eventStatusSchema,
   archivedAt: z.string().nullable(),
   createdAt: z.string(),
@@ -123,12 +130,14 @@ export const eventGraphSchema = eventSummarySchema.extend({
 export const createEventInputSchema = z.object({
   title: z.string().trim().min(1).max(160),
   description: z.string().trim().max(2000).default(''),
+  priority: eventPrioritySchema.default('medium'),
   labelIds: z.array(z.string().uuid()).default([])
 });
 
 export const updateEventInputSchema = z.object({
   title: z.string().trim().min(1).max(160).optional(),
   description: z.string().trim().max(2000).optional(),
+  priority: eventPrioritySchema.optional(),
   labelIds: z.array(z.string().uuid()).optional()
 });
 
@@ -194,7 +203,7 @@ export const backupEnvelopeSchema = z.object({
     id: z.string().uuid(), name: z.string(), color: z.string(), icon: labelIconSchema.default('tag'), createdAt: z.string()
   })),
   events: z.array(z.object({
-    id: z.string().uuid(), title: z.string(), description: z.string(), archivedAt: z.string().nullable(), createdAt: z.string(), updatedAt: z.string()
+    id: z.string().uuid(), title: z.string(), description: z.string(), priority: eventPrioritySchema.default('medium'), archivedAt: z.string().nullable(), createdAt: z.string(), updatedAt: z.string()
   })),
   eventLabels: z.array(z.object({ eventId: z.string().uuid(), labelId: z.string().uuid() })),
   tasks: z.array(taskSchema),
@@ -205,6 +214,7 @@ export const backupEnvelopeSchema = z.object({
 
 export type TaskStatus = z.infer<typeof taskStatusSchema>;
 export type EventStatus = z.infer<typeof eventStatusSchema>;
+export type EventPriority = z.infer<typeof eventPrioritySchema>;
 export type LabelIcon = z.infer<typeof labelIconSchema>;
 export type Label = z.infer<typeof labelSchema>;
 export type Task = z.infer<typeof taskSchema>;
@@ -215,7 +225,7 @@ export type PreviewLatestComment = z.infer<typeof eventSummarySchema>['previewLa
 export type EventSummary = z.infer<typeof eventSummarySchema>;
 export type EventGraph = z.infer<typeof eventGraphSchema>;
 export type BackupEnvelope = z.infer<typeof backupEnvelopeSchema>;
-export type CreateEventInput = z.infer<typeof createEventInputSchema>;
+export type CreateEventInput = z.input<typeof createEventInputSchema>;
 export type UpdateEventInput = z.infer<typeof updateEventInputSchema>;
 export type CopyEventInput = z.infer<typeof copyEventInputSchema>;
 export type CreateTaskInput = z.infer<typeof createTaskInputSchema>;

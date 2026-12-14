@@ -9,6 +9,7 @@ import {
   type CreateTaskInput,
   type Dependency,
   type EventGraph,
+  type EventPriority,
   type EventStatus,
   type EventSummary,
   type Label,
@@ -38,10 +39,35 @@ export class StoreError extends Error {
 interface EventFilters {
   search?: string;
   status?: EventStatus;
+  priority?: EventPriority;
   labelId?: string;
   archived?: boolean;
   active?: boolean;
   preview?: 'focused' | 'full';
+}
+
+const ACTIVE_STATUS_WEIGHT: Record<EventStatus, number> = {
+  in_progress: 0,
+  paused: 1,
+  awaiting_progress: 2,
+  ready: 3,
+  creating: 4,
+  completed: 5
+};
+
+const PRIORITY_WEIGHT: Record<EventPriority, number> = {
+  high: 0,
+  medium: 1,
+  low: 2
+};
+
+function compareActiveEvents(a: EventSummary, b: EventSummary): number {
+  return (
+    (ACTIVE_STATUS_WEIGHT[a.status] ?? 9) - (ACTIVE_STATUS_WEIGHT[b.status] ?? 9) ||
+    (PRIORITY_WEIGHT[a.priority] ?? 1) - (PRIORITY_WEIGHT[b.priority] ?? 1) ||
+    b.updatedAt.localeCompare(a.updatedAt) ||
+    a.id.localeCompare(b.id)
+  );
 }
 
 const now = () => new Date().toISOString();
@@ -167,10 +193,11 @@ export class SagnexStore {
           .flatMap((task) => latestCommentsByTask.get(task.id) ?? [])
       } satisfies EventSummary;
     });
-    return result.filter((event) => {
+    const filtered = result.filter((event) => {
       if (filters.active && (event.archivedAt !== null || !activeEventIds?.has(event.id))) return false;
       if (filters.archived !== undefined && (event.archivedAt !== null) !== filters.archived) return false;
       if (filters.status && event.status !== filters.status) return false;
+      if (filters.priority && event.priority !== filters.priority) return false;
       if (filters.labelId && !event.labels.some((label) => label.id === filters.labelId)) return false;
       if (search) {
         const haystack = `${event.title} ${event.description} ${event.labels.map((label) => label.name).join(' ')}`.toLocaleLowerCase();
@@ -178,6 +205,10 @@ export class SagnexStore {
       }
       return true;
     });
+    if (filters.active) {
+      filtered.sort(compareActiveEvents);
+    }
+    return filtered;
   }
 
   async getEvent(id: string): Promise<EventGraph> {
@@ -193,12 +224,14 @@ export class SagnexStore {
   }
 
   async createEvent(input: CreateEventInput): Promise<EventGraph> {
-    await this.validateLabelIds(input.labelIds);
+    const labelIds = input.labelIds ?? [];
+    await this.validateLabelIds(labelIds);
     const timestamp = now();
     const id = crypto.randomUUID();
+    const priority: EventPriority = input.priority ?? 'medium';
     this.context.db.transaction((tx) => {
-      tx.insert(events).values({ id, title: input.title, description: input.description, archivedAt: null, createdAt: timestamp, updatedAt: timestamp }).run();
-      if (input.labelIds.length > 0) tx.insert(eventLabels).values(input.labelIds.map((labelId) => ({ eventId: id, labelId }))).run();
+      tx.insert(events).values({ id, title: input.title, description: input.description ?? '', priority, archivedAt: null, createdAt: timestamp, updatedAt: timestamp }).run();
+      if (labelIds.length > 0) tx.insert(eventLabels).values(labelIds.map((labelId) => ({ eventId: id, labelId }))).run();
     });
     return this.getEvent(id);
   }
@@ -254,6 +287,7 @@ export class SagnexStore {
         id: eventId,
         title: input.title,
         description: sourceEvent.description,
+        priority: sourceEvent.priority,
         archivedAt: null,
         createdAt: timestamp,
         updatedAt: timestamp
@@ -275,6 +309,7 @@ export class SagnexStore {
     const values: Partial<typeof events.$inferInsert> = { updatedAt: now() };
     if (input.title !== undefined) values.title = input.title;
     if (input.description !== undefined) values.description = input.description;
+    if (input.priority !== undefined) values.priority = input.priority;
     this.context.db.transaction((tx) => {
       tx.update(events).set(values).where(eq(events.id, id)).run();
       if (input.labelIds) {
@@ -505,14 +540,14 @@ export class SagnexStore {
     const replace = this.context.raw.transaction(() => {
       this.context.raw.exec('DELETE FROM events; DELETE FROM labels;');
       const insertLabel = this.context.raw.prepare('INSERT INTO labels (id,name,normalized_name,color,icon,created_at) VALUES (?,?,?,?,?,?)');
-      const insertEvent = this.context.raw.prepare('INSERT INTO events (id,title,description,archived_at,created_at,updated_at) VALUES (?,?,?,?,?,?)');
+      const insertEvent = this.context.raw.prepare('INSERT INTO events (id,title,description,priority,archived_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?)');
       const insertJoin = this.context.raw.prepare('INSERT INTO event_labels (event_id,label_id) VALUES (?,?)');
       const insertTask = this.context.raw.prepare('INSERT INTO tasks (id,event_id,title,description,status,position_x,position_y,created_at,updated_at,status_changed_at) VALUES (?,?,?,?,?,?,?,?,?,?)');
       const insertDependency = this.context.raw.prepare('INSERT INTO dependencies (id,event_id,source_task_id,target_task_id,created_at) VALUES (?,?,?,?,?)');
       const insertChange = this.context.raw.prepare('INSERT INTO task_state_changes (id,task_id,from_status,to_status,comment,changed_at) VALUES (?,?,?,?,?,?)');
       const insertComment = this.context.raw.prepare('INSERT INTO task_comments (id,task_id,content,created_at) VALUES (?,?,?,?)');
       for (const label of backup.labels) insertLabel.run(label.id, label.name, normalizeLabel(label.name), label.color, label.icon, label.createdAt);
-      for (const event of backup.events) insertEvent.run(event.id, event.title, event.description, event.archivedAt, event.createdAt, event.updatedAt);
+      for (const event of backup.events) insertEvent.run(event.id, event.title, event.description, event.priority, event.archivedAt, event.createdAt, event.updatedAt);
       for (const joinRow of backup.eventLabels) insertJoin.run(joinRow.eventId, joinRow.labelId);
       for (const task of backup.tasks) insertTask.run(task.id, task.eventId, task.title, task.description, task.status, task.positionX, task.positionY, task.createdAt, task.updatedAt, task.statusChangedAt);
       for (const edge of backup.dependencies) insertDependency.run(edge.id, edge.eventId, edge.sourceTaskId, edge.targetTaskId, edge.createdAt);

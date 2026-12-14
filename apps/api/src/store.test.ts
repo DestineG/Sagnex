@@ -252,4 +252,76 @@ describe('SagnexStore', () => {
     expect((await store.getTaskHistory(task.id))[0]?.comment).toBe('状态备注');
     expect((await store.listTaskComments(task.id))[0]?.content).toBe('任务评论');
   });
+
+  it('sorts active events by status (in_progress before paused), then priority (high > medium > low), then updatedAt desc', async () => {
+    const mk = async (title: string, priority: 'high' | 'medium' | 'low', state: 'in_progress' | 'paused', updatedAt: string) => {
+      const ev = await store.createEvent({ title, description: '', priority, labelIds: [] });
+      const task = await store.createTask(ev.id, { title: 't', description: '', positionX: 0, positionY: 0 });
+      await store.transitionTask(task.id, 'in_progress', false);
+      if (state === 'paused') {
+        await store.transitionTask(task.id, 'paused', false);
+      }
+      context.raw.prepare('UPDATE events SET updated_at = ? WHERE id = ?').run(updatedAt, ev.id);
+      return ev;
+    };
+
+    // Intentionally give paused-high the newest updatedAt, and running-high-old an older updatedAt
+    await mk('paused-high-newest', 'high', 'paused', '2026-12-14T10:00:00.000Z');
+    await mk('paused-med', 'medium', 'paused', '2026-12-14T09:00:00.000Z');
+    await mk('paused-low', 'low', 'paused', '2026-12-14T08:00:00.000Z');
+    await mk('run-low-newer', 'low', 'in_progress', '2026-12-14T07:00:00.000Z');
+    await mk('run-med-old', 'medium', 'in_progress', '2026-12-14T05:00:00.000Z');
+    await mk('run-med-new', 'medium', 'in_progress', '2026-12-14T06:00:00.000Z');
+    await mk('run-high-old', 'high', 'in_progress', '2026-12-14T03:00:00.000Z');
+    await mk('run-high-new', 'high', 'in_progress', '2026-12-14T04:00:00.000Z');
+
+    const activeTitles = (await store.listEvents({ active: true })).map((e) => e.title);
+    expect(activeTitles).toEqual([
+      'run-high-new',
+      'run-high-old',
+      'run-med-new',
+      'run-med-old',
+      'run-low-newer',
+      'paused-high-newest',
+      'paused-med',
+      'paused-low'
+    ]);
+
+    // Non-active query keeps pure updatedAt desc ordering
+    const allTitles = (await store.listEvents()).map((e) => e.title);
+    expect(allTitles[0]).toBe('paused-high-newest');
+    expect(allTitles[allTitles.length - 1]).toBe('run-high-old');
+
+    // Priority filter works cleanly
+    const highOnly = (await store.listEvents({ priority: 'high' })).map((e) => e.title);
+    expect(highOnly).toEqual(['paused-high-newest', 'run-high-new', 'run-high-old']);
+  });
+
+  it('preserves priority on copyEvent and imports legacy backups without priority defaulting to medium', async () => {
+    const high = await store.createEvent({ title: '高优模板', description: 'desc', priority: 'high', labelIds: [] });
+    const shallow = await store.copyEvent(high.id, { title: '浅拷贝', mode: 'shallow' });
+    const deep = await store.copyEvent(high.id, { title: '深拷贝', mode: 'deep' });
+    expect(shallow.priority).toBe('high');
+    expect(deep.priority).toBe('high');
+
+    const exported = await store.exportBackup();
+    expect(exported.events.every((e) => e.priority === 'high')).toBe(true);
+
+    // Strip priority from exported backup to simulate legacy v3 backup JSON
+    const legacyBackup = {
+      ...exported,
+      events: exported.events.map((ev) => ({
+        id: ev.id,
+        title: ev.title,
+        description: ev.description,
+        archivedAt: ev.archivedAt,
+        createdAt: ev.createdAt,
+        updatedAt: ev.updatedAt
+      }))
+    };
+    await store.importBackup(legacyBackup);
+    const restored = await store.listEvents();
+    expect(restored).toHaveLength(3);
+    expect(restored.every((e) => e.priority === 'medium')).toBe(true);
+  });
 });

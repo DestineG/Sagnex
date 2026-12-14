@@ -21,6 +21,9 @@ export interface AuthOptions {
   maxMs?: number;
   sendCode?: (email: string, code: string) => Promise<void>;
   now?: () => Date;
+  apiToken?: string;
+  readOnlyApiToken?: string;
+  allowDestructive?: boolean;
 }
 
 export interface AuthSession {
@@ -29,9 +32,62 @@ export interface AuthSession {
   expiresAt: string;
 }
 
+export type BearerAuthResult =
+  | { valid: true; mode: 'readwrite' | 'readonly'; allowDestructive: boolean }
+  | { valid: false };
+
 const normalizeEmail = (email: string) => email.trim().toLocaleLowerCase();
 const hashCode = (code: string) => createHash('sha256').update(code).digest('hex');
+const hashToken = (token: string) => createHash('sha256').update(token).digest();
 const dateAfter = (date: Date, milliseconds: number) => new Date(date.getTime() + milliseconds);
+
+export function readBearerToken(header: string | string[] | undefined): { present: boolean; token: string | null } {
+  const value = Array.isArray(header) ? header[0] : header;
+  if (!value) return { present: false, token: null };
+  const match = /^bearer\s+(.*)$/i.exec(value.trimStart());
+  if (!match) return { present: false, token: null };
+  const token = (match[1] ?? '').trim();
+  return { present: true, token: token.length > 0 ? token : null };
+}
+
+const DESTRUCTIVE_ROUTE_TEMPLATES = new Set([
+  'POST /api/backups/import',
+  'POST /api/webdav/backups/:name/restore',
+  'PUT /api/webdav/config',
+  'DELETE /api/webdav/backups/:name',
+  'DELETE /api/events/:id'
+]);
+
+const normalizePathname = (pathname: string): string => {
+  const collapsed = pathname.replace(/\/{2,}/g, '/');
+  return collapsed.length > 1 ? collapsed.replace(/\/+$/, '') || '/' : collapsed;
+};
+
+const safeDecodePathname = (pathname: string): string => {
+  try {
+    return decodeURIComponent(pathname);
+  } catch {
+    return pathname;
+  }
+};
+
+const matchesDestructivePathname = (normalizedMethod: string, pathname: string): boolean => {
+  if (normalizedMethod === 'POST' && pathname === '/api/backups/import') return true;
+  if (normalizedMethod === 'POST' && /^\/api\/webdav\/backups\/[^/]+\/restore$/.test(pathname)) return true;
+  if (normalizedMethod === 'PUT' && pathname === '/api/webdav/config') return true;
+  if (normalizedMethod === 'DELETE' && /^\/api\/webdav\/backups\/[^/]+$/.test(pathname)) return true;
+  if (normalizedMethod === 'DELETE' && /^\/api\/events\/[^/]+$/.test(pathname)) return true;
+  return false;
+};
+
+export function isDestructiveApiTokenRoute(method: string, pathname: string, routeUrl?: string | null): boolean {
+  const normalizedMethod = method.toUpperCase();
+  if (routeUrl && DESTRUCTIVE_ROUTE_TEMPLATES.has(`${normalizedMethod} ${routeUrl}`)) return true;
+  const normalizedRaw = normalizePathname(pathname);
+  if (matchesDestructivePathname(normalizedMethod, normalizedRaw)) return true;
+  const normalizedDecoded = normalizePathname(safeDecodePathname(pathname));
+  return normalizedDecoded !== normalizedRaw && matchesDestructivePathname(normalizedMethod, normalizedDecoded);
+}
 
 export function readCookie(header: string | undefined, name: string): string | null {
   if (!header) return null;
@@ -56,6 +112,9 @@ export function clearSessionCookie(secure: boolean): string {
 
 export class AuthService {
   private readonly allowedEmail: string | null;
+  private readonly apiTokenHash: Buffer | null;
+  private readonly readOnlyApiTokenHash: Buffer | null;
+  private readonly allowDestructive: boolean;
   private readonly idleMs: number;
   private readonly maxMs: number;
   private readonly now: () => Date;
@@ -64,6 +123,11 @@ export class AuthService {
 
   constructor(private readonly context: DatabaseContext, options: AuthOptions = {}) {
     this.allowedEmail = options.allowedEmail ? normalizeEmail(options.allowedEmail) : null;
+    const apiToken = options.apiToken?.trim();
+    const readOnlyApiToken = options.readOnlyApiToken?.trim();
+    this.apiTokenHash = apiToken ? hashToken(apiToken) : null;
+    this.readOnlyApiTokenHash = readOnlyApiToken ? hashToken(readOnlyApiToken) : null;
+    this.allowDestructive = options.allowDestructive === true;
     this.idleMs = options.idleMs ?? 14 * 24 * 60 * 60 * 1000;
     this.maxMs = options.maxMs ?? 30 * 24 * 60 * 60 * 1000;
     this.now = options.now ?? (() => new Date());
@@ -71,7 +135,19 @@ export class AuthService {
   }
 
   get enabled(): boolean {
-    return this.allowedEmail !== null;
+    return this.allowedEmail !== null || this.apiTokenHash !== null || this.readOnlyApiTokenHash !== null;
+  }
+
+  verifyBearerToken(token: string | null): BearerAuthResult {
+    if (!token) return { valid: false };
+    const actual = hashToken(token);
+    if (this.apiTokenHash && timingSafeEqual(this.apiTokenHash, actual)) {
+      return { valid: true, mode: 'readwrite', allowDestructive: this.allowDestructive };
+    }
+    if (this.readOnlyApiTokenHash && timingSafeEqual(this.readOnlyApiTokenHash, actual)) {
+      return { valid: true, mode: 'readonly', allowDestructive: this.allowDestructive };
+    }
+    return { valid: false };
   }
 
   async requestCode(rawEmail: string, rateKey = 'unknown'): Promise<{ expiresAt: string }> {
@@ -150,8 +226,17 @@ export class AuthService {
 }
 
 export function authOptionsFromEnvironment(env: NodeJS.ProcessEnv): AuthOptions {
+  const apiToken = env.SAGNEX_API_TOKEN?.trim() || undefined;
+  const readOnlyApiToken = env.SAGNEX_API_READONLY_TOKEN?.trim() || undefined;
+  const allowDestructive = env.SAGNEX_API_TOKEN_ALLOW_DESTRUCTIVE?.trim() === 'true';
+  const tokenOptions: Pick<AuthOptions, 'apiToken' | 'readOnlyApiToken' | 'allowDestructive'> = {
+    apiToken,
+    readOnlyApiToken,
+    allowDestructive
+  };
+
   const allowedEmail = env.SAGNEX_AUTH_EMAIL?.trim() || undefined;
-  if (!allowedEmail) return {};
+  if (!allowedEmail) return tokenOptions;
   const smtpHost = env.SAGNEX_SMTP_HOST?.trim();
   const smtpUser = env.SAGNEX_SMTP_USER?.trim();
   const smtpPassword = env.SAGNEX_SMTP_PASSWORD ?? '';
@@ -159,5 +244,11 @@ export function authOptionsFromEnvironment(env: NodeJS.ProcessEnv): AuthOptions 
   const smtpPort = Number(env.SAGNEX_SMTP_PORT || 587);
   if (!smtpHost || !smtpUser || !smtpPassword || !smtpFrom || !Number.isInteger(smtpPort)) throw new Error('启用邮箱登录时必须完整配置 SAGNEX_SMTP_HOST/PORT/USER/PASSWORD/FROM');
   const days = (name: string, fallback: number) => Math.max(1, Number(env[name] || fallback));
-  return { allowedEmail, smtp: { host: smtpHost, port: smtpPort, username: smtpUser, password: smtpPassword, from: smtpFrom }, idleMs: days('SAGNEX_SESSION_IDLE_DAYS', 14) * 86_400_000, maxMs: days('SAGNEX_SESSION_MAX_DAYS', 30) * 86_400_000 };
+  return {
+    ...tokenOptions,
+    allowedEmail,
+    smtp: { host: smtpHost, port: smtpPort, username: smtpUser, password: smtpPassword, from: smtpFrom },
+    idleMs: days('SAGNEX_SESSION_IDLE_DAYS', 14) * 86_400_000,
+    maxMs: days('SAGNEX_SESSION_MAX_DAYS', 30) * 86_400_000
+  };
 }

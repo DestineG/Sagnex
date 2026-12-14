@@ -5,6 +5,7 @@ import {
   createLabelInputSchema,
   createTaskCommentInputSchema,
   createTaskInputSchema,
+  eventPrioritySchema,
   eventStatusSchema,
   transitionInputSchema,
   updateEventInputSchema,
@@ -16,7 +17,7 @@ import cors from '@fastify/cors';
 import Fastify from 'fastify';
 import { ZodError, z } from 'zod';
 import type { DatabaseContext } from './database.js';
-import { AuthError, AuthService, readCookie, sessionCookie, clearSessionCookie, type AuthOptions } from './auth.js';
+import { AuthError, AuthService, clearSessionCookie, isDestructiveApiTokenRoute, readBearerToken, readCookie, sessionCookie, type AuthOptions } from './auth.js';
 import { SagnexStore, StoreError } from './store.js';
 import { WebDavError, WebDavService } from './webdav.js';
 
@@ -68,7 +69,20 @@ export function createApp(context: DatabaseContext, options: { fetcher?: typeof 
   };
 
   app.addHook('preHandler', async (request, reply) => {
-    if (!auth.enabled || request.url === '/api/health' || request.url.startsWith('/api/auth/')) return;
+    const pathname = request.url.split('?')[0] ?? '';
+    if (!auth.enabled || pathname === '/api/health' || pathname.startsWith('/api/auth/')) return;
+    const bearer = readBearerToken(request.headers.authorization);
+    if (bearer.present) {
+      const verified = auth.verifyBearerToken(bearer.token);
+      if (!verified.valid) return reply.status(401).send({ message: '请先登录', authRequired: true });
+      if (verified.mode === 'readonly' && request.method !== 'GET' && request.method !== 'HEAD') {
+        return reply.status(403).send({ message: '只读 API Token 禁止写操作', readOnly: true });
+      }
+      if (!verified.allowDestructive && isDestructiveApiTokenRoute(request.method, pathname, request.routeOptions?.url)) {
+        return reply.status(403).send({ message: '当前 API Token 禁止执行高危操作', destructiveBlocked: true });
+      }
+      return;
+    }
     const session = auth.getSession(readCookie(request.headers.cookie, 'sagnex_session'));
     if (!session) return reply.status(401).send({ message: '请先登录', authRequired: true });
     reply.header('Set-Cookie', sessionCookie(session.id, isSecureRequest(request), Math.max(0, Math.floor((Date.parse(session.expiresAt) - Date.now()) / 1000))));
@@ -78,6 +92,11 @@ export function createApp(context: DatabaseContext, options: { fetcher?: typeof 
 
   app.get('/api/auth/status', async (request, reply) => {
     if (!auth.enabled) return { authRequired: false, authenticated: true, email: null, expiresAt: null };
+    const bearer = readBearerToken(request.headers.authorization);
+    if (bearer.present) {
+      const verified = auth.verifyBearerToken(bearer.token);
+      return { authRequired: true, authenticated: verified.valid, email: null, expiresAt: null };
+    }
     const session = auth.getSession(readCookie(request.headers.cookie, 'sagnex_session'));
     if (!session) return { authRequired: true, authenticated: false, email: null, expiresAt: null };
     reply.header('Set-Cookie', sessionCookie(session.id, isSecureRequest(request), Math.max(0, Math.floor((Date.parse(session.expiresAt) - Date.now()) / 1000))));
@@ -103,6 +122,7 @@ export function createApp(context: DatabaseContext, options: { fetcher?: typeof 
     const query = z.object({
       search: z.string().optional(),
       status: eventStatusSchema.optional(),
+      priority: eventPrioritySchema.optional(),
       labelId: z.string().uuid().optional(),
       archived: z.enum(['true', 'false']).optional(),
       active: z.enum(['true', 'false']).optional(),
@@ -111,6 +131,7 @@ export function createApp(context: DatabaseContext, options: { fetcher?: typeof 
     return store.listEvents({
       search: query.search,
       status: query.status,
+      priority: query.priority,
       labelId: query.labelId,
       archived: query.archived === undefined ? undefined : query.archived === 'true',
       active: query.active === 'true',

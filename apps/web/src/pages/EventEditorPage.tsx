@@ -1,5 +1,4 @@
-import type { CopyEventInput, EventGraph, Label, StateChange, Task, TaskComment, TaskStatus } from '@sagnex/contracts';
-import dagre from '@dagrejs/dagre';
+import type { CopyEventInput, EventGraph, EventPriority, Label, StateChange, Task, TaskComment, TaskStatus } from '@sagnex/contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Background, Controls, Handle, MarkerType, Position, ReactFlow, ReactFlowProvider,
@@ -15,8 +14,10 @@ import { Dialog } from '../components/Dialog';
 import { EmojiTextInput } from '../components/EmojiTextInput';
 import { graphPngBlob } from '../components/GraphSvg';
 import { LabelPicker } from '../components/LabelPicker';
+import { PrioritySegmented } from '../components/PriorityBadge';
 import { createMiniMapBounds, expandMiniMapBounds, type WorldBounds } from '../components/canvasMiniMapGeometry';
 import { findFreeTaskPosition, FLOW_NODE_HEIGHT, FLOW_NODE_WIDTH } from '../components/taskNodeGeometry';
+import { computeAutoLayout } from '../layout';
 
 type TaskNodeData = { title: string; description: string; status: TaskStatus; statusChangedAt: string; archived: boolean };
 type TaskFlowNode = Node<TaskNodeData, 'task'>;
@@ -270,7 +271,7 @@ function TaskDialog({ successor, onClose, onCreate }: { successor?: boolean; onC
   </Dialog>;
 }
 
-function EventInspector({ graph, labels, onUpdate }: { graph: EventGraph; labels: Label[]; onUpdate: (value: { title?: string; description?: string; labelIds?: string[] }) => void }) {
+function EventInspector({ graph, labels, onUpdate }: { graph: EventGraph; labels: Label[]; onUpdate: (value: { title?: string; description?: string; priority?: EventPriority; labelIds?: string[] }) => void }) {
   const [title, setTitle] = useState(graph.title);
   const [description, setDescription] = useState(graph.description);
   useEffect(() => {
@@ -281,6 +282,7 @@ function EventInspector({ graph, labels, onUpdate }: { graph: EventGraph; labels
   const selectedLabels = graph.labels.map((label) => label.id);
   return <div className="inspector-content">
     <section><p className="inspector-label">事件</p><label className="field compact"><span>标题</span><input value={title} onChange={(event) => setTitle(event.target.value)} disabled={Boolean(graph.archivedAt)} /></label><label className="field compact"><span>简介</span><EmojiTextInput rows={4} value={description} onChange={setDescription} maxLength={2000} disabled={Boolean(graph.archivedAt)} /></label></section>
+    <section><p className="inspector-label">优先级</p><PrioritySegmented value={graph.priority} onChange={(priority) => onUpdate({ priority })} disabled={Boolean(graph.archivedAt)} /></section>
     <section><p className="inspector-label">标签</p><LabelPicker labels={labels} selectedIds={selectedLabels} onChange={(labelIds) => onUpdate({ labelIds })} disabled={Boolean(graph.archivedAt)} /></section>
     <section><p className="inspector-label">进度</p><strong>{graph.completedTasks} / {graph.totalTasks}</strong><span className="progress wide"><i style={{ width: `${graph.totalTasks ? (graph.completedTasks / graph.totalTasks) * 100 : 0}%` }} /></span></section>
   </div>;
@@ -433,7 +435,7 @@ function Editor({ graph, labels, onExportJson, onArchive, onRestoreEvent, onCopy
     window.addEventListener('keydown', handleCanvasShortcut, true);
     return () => window.removeEventListener('keydown', handleCanvasShortcut, true);
   }, [createTask.isPending, graph.archivedAt, selectedTaskId, setSearchParams, taskDialog]);
-  const updateEvent = useMutation({ mutationFn: (value: { title?: string; description?: string; labelIds?: string[] }) => api.updateEvent(graph.id, value), onSuccess: refresh, onError: (cause) => setError(cause.message) });
+  const updateEvent = useMutation({ mutationFn: (value: { title?: string; description?: string; priority?: EventPriority; labelIds?: string[] }) => api.updateEvent(graph.id, value), onSuccess: refresh, onError: (cause) => setError(cause.message) });
   const updateTask = useMutation({ mutationFn: ({ id, value }: { id: string; value: { title?: string; description?: string } }) => api.updateTask(id, value), onSuccess: refresh, onError: (cause) => setError(cause.message) });
   const transition = useMutation({ mutationFn: ({ id, status, confirmed = false, comment }: { id: string; status: TaskStatus; confirmed?: boolean; comment: string; afterSuccess: () => void }) => api.transitionTask(id, status, confirmed, comment), onSuccess: async (_result, variables) => { variables.afterSuccess(); await refresh(); if (selectedTaskId) await queryClient.invalidateQueries({ queryKey: ['task-history', selectedTaskId] }); }, onError: async (cause, variables) => {
     if (cause instanceof ApiError && cause.details?.code === 'SOFT_DEPENDENCY_CONFIRMATION') {
@@ -523,12 +525,14 @@ function Editor({ graph, labels, onExportJson, onArchive, onRestoreEvent, onCopy
     }
   }
   function autoLayout() {
-    const layout = new dagre.graphlib.Graph().setDefaultEdgeLabel(() => ({}));
-    layout.setGraph({ rankdir: 'LR', ranksep: 90, nodesep: 50 });
-    nodes.forEach((node) => layout.setNode(node.id, { width: FLOW_NODE_WIDTH, height: FLOW_NODE_HEIGHT }));
-    edges.forEach((edge) => layout.setEdge(edge.source, edge.target));
-    dagre.layout(layout);
-    const next = nodes.map((node) => { const point = layout.node(node.id); return { ...node, position: { x: point.x - FLOW_NODE_WIDTH / 2, y: point.y - FLOW_NODE_HEIGHT / 2 } }; });
+    const positions = computeAutoLayout(
+      nodes.map((node) => node.id),
+      edges.map((edge) => [edge.source, edge.target] as const)
+    );
+    const next = nodes.map((node) => {
+      const position = positions.get(node.id);
+      return position ? { ...node, position } : node;
+    });
     setNodes(next);
     void saveLayout(next).then(refresh).then(() => fitView({ padding: 0.25, duration: 300, maxZoom: 1.2 })).catch((cause: Error) => setError(cause.message));
   }

@@ -6,14 +6,16 @@ import * as schema from './schema.js';
 
 export type SagnexDatabase = BetterSQLite3Database<typeof schema>;
 
-const DATABASE_VERSION = 8;
+const DATABASE_VERSION = 9;
 const validTaskStatuses = ['not_started', 'in_progress', 'paused', 'completed'] as const;
+const validEventPriorities = ['high', 'medium', 'low'] as const;
 
 const migrationSql = `
 CREATE TABLE IF NOT EXISTS events (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
+  priority TEXT NOT NULL DEFAULT 'medium' CHECK(priority IN ('high','medium','low')),
   archived_at TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -155,6 +157,16 @@ function migrateDatabase(raw: Database.Database, currentVersion: number) {
     })();
   }
 
+  if (currentVersion < 9) {
+    raw.transaction(() => {
+      const columns = raw.pragma('table_info(events)') as Array<{ name: string }>;
+      if (!columns.some((column) => column.name === 'priority')) {
+        raw.exec("ALTER TABLE events ADD COLUMN priority TEXT NOT NULL DEFAULT 'medium' CHECK(priority IN ('high','medium','low'))");
+      }
+      raw.pragma('user_version = 9');
+    })();
+  }
+
   raw.exec(`
     CREATE TRIGGER IF NOT EXISTS tasks_status_insert_guard
     BEFORE INSERT ON tasks
@@ -168,12 +180,29 @@ function migrateDatabase(raw: Database.Database, currentVersion: number) {
     BEGIN
       SELECT RAISE(ABORT, 'invalid task status');
     END;
+    CREATE TRIGGER IF NOT EXISTS events_priority_insert_guard
+    BEFORE INSERT ON events
+    WHEN NEW.priority NOT IN ('high','medium','low')
+    BEGIN
+      SELECT RAISE(ABORT, 'invalid event priority');
+    END;
+    CREATE TRIGGER IF NOT EXISTS events_priority_update_guard
+    BEFORE UPDATE OF priority ON events
+    WHEN NEW.priority NOT IN ('high','medium','low')
+    BEGIN
+      SELECT RAISE(ABORT, 'invalid event priority');
+    END;
   `);
 
   const placeholders = validTaskStatuses.map(() => '?').join(',');
   const invalid = raw.prepare(`SELECT id, status FROM tasks WHERE status NOT IN (${placeholders}) LIMIT 1`).get(...validTaskStatuses) as { id: string; status: string } | undefined;
   if (invalid) {
     throw new Error(`任务 ${invalid.id} 使用了不支持的状态“${invalid.status}”，数据库未通过完整性检查`);
+  }
+  const priorityPlaceholders = validEventPriorities.map(() => '?').join(',');
+  const invalidPriority = raw.prepare(`SELECT id, priority FROM events WHERE priority NOT IN (${priorityPlaceholders}) LIMIT 1`).get(...validEventPriorities) as { id: string; priority: string } | undefined;
+  if (invalidPriority) {
+    throw new Error(`事件 ${invalidPriority.id} 使用了不支持的优先级“${invalidPriority.priority}”，数据库未通过完整性检查`);
   }
 }
 

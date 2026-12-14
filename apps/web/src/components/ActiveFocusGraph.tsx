@@ -39,11 +39,19 @@ interface CompactNode {
   height: number;
 }
 
+type GraphTone = 'default' | 'paused';
+
+const graphToneColors: Record<GraphTone, { canvas: string; dot: string }> = {
+  default: { canvas: '#f6f8f6', dot: '#dbe2dd' },
+  paused: { canvas: '#ede9e0', dot: '#d5cfc2' }
+};
+
 interface ActiveFocusGraphProps {
   tasks: Task[];
   dependencies: Dependency[];
   focusTaskId: string | null;
   latestComments?: PreviewLatestComment[];
+  tone?: GraphTone;
   onTaskClick?: (taskId: string) => void;
   onAddComment?: (taskId: string) => void;
   onCanvasClick?: () => void;
@@ -239,7 +247,8 @@ function ActiveGraphLayer({ className, focus, tasks, dependencies, markerId, lat
   </g>;
 }
 
-export function ActiveFocusGraph({ tasks, dependencies, focusTaskId, latestComments = [], onTaskClick, onAddComment, onCanvasClick }: ActiveFocusGraphProps) {
+export function ActiveFocusGraph({ tasks, dependencies, focusTaskId, latestComments = [], tone = 'default', onTaskClick, onAddComment, onCanvasClick }: ActiveFocusGraphProps) {
+  const tonePalette = graphToneColors[tone];
   const instanceId = useId().replaceAll(':', '');
   const markerId = `${instanceId}-active-arrow`;
   const gridId = `${instanceId}-active-grid`;
@@ -286,7 +295,7 @@ export function ActiveFocusGraph({ tasks, dependencies, focusTaskId, latestComme
     ? currentFocusId
     : activeTasks.some((task) => task.id === focusTaskId) ? focusTaskId : activeTasks[0]?.id ?? focusTaskId;
   const focus = tasks.find((task) => task.id === selectedFocusId);
-  if (!focus) return <div className="mini-graph empty-mini">尚未添加任务</div>;
+  if (!focus) return <div className={`mini-graph empty-mini tone-${tone}`}>尚未添加任务</div>;
   const outgoingFocus = outgoingFocusId ? tasks.find((task) => task.id === outgoingFocusId) : undefined;
   const isTransitioning = outgoingFocusId !== null;
   const currentIndex = Math.max(0, activeTasks.findIndex((task) => task.id === focus.id));
@@ -356,13 +365,13 @@ export function ActiveFocusGraph({ tasks, dependencies, focusTaskId, latestComme
     ? activeTasks.map((_, index) => index)
     : Array.from({ length: 5 }, (_, index) => markerStart + index);
 
-  return <div ref={graphRef} className="mini-graph active-focus-graph" onClick={onCanvasClick}>
+  return <div ref={graphRef} className={`mini-graph active-focus-graph tone-${tone}`} onClick={onCanvasClick}>
     <svg className="active-focus-graph-svg" viewBox={`0 0 ${VIEW_WIDTH} ${VIEW_HEIGHT}`} preserveAspectRatio="xMidYMid meet" role="img" aria-label="当前任务及直接依赖">
       <defs>
-        <pattern id={gridId} width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="#dbe2dd" /></pattern>
+        <pattern id={gridId} width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill={tonePalette.dot} /></pattern>
         <marker id={markerId} markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M 0 0 L 9 4.5 L 0 9 Z" fill={GRAPH_EDGE_COLOR} /></marker>
       </defs>
-      <rect width={VIEW_WIDTH} height={VIEW_HEIGHT} fill="#f6f8f6" />
+      <rect width={VIEW_WIDTH} height={VIEW_HEIGHT} fill={tonePalette.canvas} />
       <rect width={VIEW_WIDTH} height={VIEW_HEIGHT} fill={`url(#${gridId})`} />
       <ActiveGraphLayer key={focus.id} className={isTransitioning ? `active-focus-layer-current active-focus-enter-${transitionDirection}` : 'active-focus-layer-current'} focus={focus} tasks={tasks} dependencies={dependencies} markerId={markerId} latestComments={commentsByTask.get(focus.id) ?? []} onTaskClick={onTaskClick} onCommentMarkerEnter={(marker, taskId) => openCommentPopup(marker, taskId)} onCommentMarkerLeave={schedulePopupClose} onCommentMarkerClick={toggleCommentPopup} />
       {outgoingFocus && <ActiveGraphLayer className={`active-focus-layer-outgoing active-focus-exit-${transitionDirection}`} focus={outgoingFocus} tasks={tasks} dependencies={dependencies} markerId={markerId} latestComments={commentsByTask.get(outgoingFocus.id) ?? []} onTaskClick={onTaskClick} onCommentMarkerEnter={(marker, taskId) => openCommentPopup(marker, taskId)} onCommentMarkerLeave={schedulePopupClose} onCommentMarkerClick={toggleCommentPopup} onAnimationEnd={finishTransition} />}

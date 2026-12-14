@@ -143,4 +143,29 @@ describe('ActiveFocusGraph', () => {
     expect(onTaskClick).toHaveBeenCalledWith(focus.id);
     expect(onCanvasClick).toHaveBeenCalledOnce();
   });
+
+  it('switches canvas and dot tones for paused cards without altering node interactions', async () => {
+    const onTaskClick = vi.fn();
+    const { container, rerender } = render(
+      <ActiveFocusGraph tasks={[focus, predecessor, successor]} dependencies={dependencies} focusTaskId={focus.id} onTaskClick={onTaskClick} />
+    );
+
+    const defaultGraph = container.querySelector('.active-focus-graph');
+    expect(defaultGraph).toHaveClass('tone-default');
+    expect(container.querySelector('svg > rect')).toHaveAttribute('fill', '#f6f8f6');
+    expect(container.querySelector('pattern circle')).toHaveAttribute('fill', '#dbe2dd');
+
+    rerender(
+      <ActiveFocusGraph tasks={[predecessor, successor]} dependencies={[]} focusTaskId={successor.id} tone="paused" onTaskClick={onTaskClick} />
+    );
+
+    const pausedGraph = container.querySelector('.active-focus-graph');
+    expect(pausedGraph).toHaveClass('tone-paused');
+    expect(container.querySelector('svg > rect')).toHaveAttribute('fill', '#ede9e0');
+    expect(container.querySelector('pattern circle')).toHaveAttribute('fill', '#d5cfc2');
+    expect(container.querySelector('.active-focus-node')).toHaveAttribute('aria-label', '后续任务，已暂停');
+
+    await userEvent.click(within(container).getByRole('button', { name: '后续任务，已暂停' }));
+    expect(onTaskClick).toHaveBeenCalledWith(successor.id);
+  });
 });

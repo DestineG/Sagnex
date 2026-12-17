@@ -43,7 +43,8 @@ Build contracts before core. Both packages ship ESM and TypeScript declarations.
   null historical eventIdAtRecord and empty new tables. Run integrity validation
   separately before import.
 - validateBackupV4Integrity(unknown): returns { valid, issues: [{ path, message }] }.
-  Checks schemas, table-local UUID uniqueness, composite uniqueness, all FKs,
+  Checks schemas, table-local UUID uniqueness, normalized label-name uniqueness,
+  a layout for every task, target-type-aware composite uniqueness, all FKs,
   active edge endpoints and cycles, archived Focus, XOR and relation restrictions.
   Retired edges may connect tasks now belonging to different events.
 - planGfsRetention(snapshots, now, policy?): returns { keep, remove, tiers }.
@@ -106,18 +107,43 @@ Run the seven package validation commands from the task after installation:
 contracts/core build, contracts/core typecheck, contracts/core test, and
 corepack pnpm exec eslint packages/contracts packages/core.
 
-Captured final outputs and exit codes: [VALIDATION.txt](./VALIDATION.txt).
-Contracts: 10 tests in 1 file; core: 50 tests in 7 files; all eight final commands
-returned exit 0. Git changes are restricted to contracts, core and pnpm-lock.yaml.
+Git changes are restricted to contracts, core and pnpm-lock.yaml.
+
+## Freeze review additions
+
+EventGraph and TimelineResponse now use HydratedEventRelation with source titles,
+optional incoming/outgoing direction and nullable target event/task summaries.
+Raw EventRelation remains the persistence/backup contract. Review, timeline and
+search responses include referencedEvents (EventRef) and referencedTasks (TaskRef)
+for resolving historical IDs without per-row requests. FocusWorkspace includes
+inboxEventId and readyToArchiveProjectCount; review includes readyToArchiveProjects.
+
+Shared query parsers are listEventsQuerySchema, briefQuerySchema, reviewQuerySchema,
+timelineQuerySchema and searchQuerySchema, with corresponding input types.
+List event filters are kind, projectExecutionStatus, activityState, priority,
+labelId, archived, focused, active and search; preview defaults to false.
+Boolean filters accept booleans or exact HTTP strings true/false; absent filters
+remain absent. Every query accepts cursor and limit (1–100, default 50).
+Brief mode defaults to focus. Review/timeline accept optional ISO since/until,
+reject reversed windows, and leave missing time-bound defaults to the API.
+Search requires q, trimmed and nonempty. Unknown query names are rejected.
+
+UpdateEventInput uses archived: boolean, allowing summary and archive in one
+request; the server assigns the timestamp. New event/plan creation has no
+expectedRevision, including embedded plan tasks. Plan keys are trimmed, duplicate
+edge pairs and duplicate layout task IDs are rejected. New comments allow 4000
+characters for every kind; historical v3 parsing is unchanged. CONFLICT and
+PLAN_HASH_MISMATCH are exported error codes.
 
 ## File inventory
 
 - contracts: package.json; src/index.ts, entities.ts, primitives.ts, events.ts,
   tasks.ts, comments.ts, focusItems.ts, relations.ts, inputs.ts, queries.ts,
-  errors.ts, backup.ts, legacyV3.ts; test/schemas.test.ts.
-- core: package.json, tsconfig.json, README.md, VALIDATION.txt;
+  errors.ts, backup.ts, legacyV3.ts, references.ts; test/schemas.test.ts,
+  freezeFixes.test.ts.
+- core: package.json, tsconfig.json, README.md;
   src/index.ts, eventStatus.ts, taskTransition.ts, dag.ts, taskMove.ts, focus.ts,
   backup.ts, backupRetention.ts; test/fixtures.ts, eventStatus.test.ts,
   taskTransition.test.ts, dag.test.ts, taskMove.test.ts, focus.test.ts,
-  backup.test.ts, backupRetention.test.ts.
+  backup.test.ts, backupRetention.test.ts, backupIntegrityFixes.test.ts.
 - workspace: pnpm-lock.yaml (new core importer and Vitest development dependencies).

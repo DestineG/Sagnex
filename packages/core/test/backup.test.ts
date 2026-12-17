@@ -20,7 +20,7 @@ it('collects missing FK and duplicate errors', () => {
   expect(validateBackupV4Integrity(b).issues.length).toBeGreaterThanOrEqual(4);
 });
 it('rejects active cross-event, archived, duplicate and cyclic dependencies; allows retired cross-event history', () => {
-  const b = backup(); b.events.push(event(2)); b.tasks.push(task(11, { eventId: id(2) })); b.dependencies.push(dep());
+  const b = backup(); b.events.push(event(2)); b.tasks.push(task(11, { eventId: id(2) })); b.taskLayouts.push({ taskId: id(11), x: 0, y: 0 }); b.dependencies.push(dep());
   expect(validateBackupV4Integrity(b).valid).toBe(false);
   b.dependencies[0]!.retiredAt = at; expect(validateBackupV4Integrity(b).valid).toBe(true);
   b.dependencies[0]!.retiredAt = null; b.tasks[1]!.eventId = id(1); b.tasks[1]!.archivedAt = at;

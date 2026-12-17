@@ -3,14 +3,14 @@ import { uuidSchema as id, revisionSchema, eventKindSchema, eventPrioritySchema,
 const title = z.string().trim().min(1).max(160);
 const description = z.string().trim().max(2000);
 const expectedRevision = revisionSchema.optional();
-export const createEventInputSchema = z.object({ title, description: description.default(''), kind: eventKindSchema.default('project'), priority: eventPrioritySchema.default('medium'), summary: z.string().trim().max(20000).nullable().default(null), labelIds: z.array(id).default([]), expectedRevision });
-export const updateEventInputSchema = z.object({ title: title.optional(), description: description.optional(), kind: eventKindSchema.optional(), priority: eventPrioritySchema.optional(), summary: z.string().trim().max(20000).nullable().optional(), labelIds: z.array(id).optional(), archivedAt: z.string().nullable().optional(), expectedRevision });
+export const createEventInputSchema = z.object({ title, description: description.default(''), kind: eventKindSchema.default('project'), priority: eventPrioritySchema.default('medium'), summary: z.string().trim().max(20000).nullable().default(null), labelIds: z.array(id).default([]) });
+export const updateEventInputSchema = z.object({ title: title.optional(), description: description.optional(), kind: eventKindSchema.optional(), priority: eventPrioritySchema.optional(), summary: z.string().trim().max(20000).nullable().optional(), labelIds: z.array(id).optional(), archived: z.boolean().optional(), expectedRevision });
 export const createTaskInputSchema = z.object({ title, description: description.default(''), positionX: z.number().finite().default(80), positionY: z.number().finite().default(80), expectedRevision });
 export const updateTaskInputSchema = z.object({ title: title.optional(), description: description.optional(), expectedRevision });
 export const archiveTaskInputSchema = z.object({ archived: z.boolean().default(true), expectedRevision });
 export const transitionTaskInputSchema = z.object({ toStatus: taskStatusSchema, confirmSoftDependencies: z.boolean().default(false), comment: z.string().trim().max(500).default(''), expectedRevision });
 export const transitionTaskResultSchema = z.object({ task: taskSchema, focusRemoved: z.boolean(), suggestedNextTasks: z.array(taskSchema) });
-const commentInput = z.object({ content: z.string().trim().min(1).max(1000), kind: commentKindSchema.default('note') });
+const commentInput = z.object({ content: z.string().trim().min(1).max(4000), kind: commentKindSchema.default('note') });
 export const createCommentInputSchema = z.union([commentInput.extend({ eventId: id, taskId: z.null().optional() }), commentInput.extend({ eventId: z.null().optional(), taskId: id })]);
 export const batchCreateCommentsInputSchema = z.object({ comments: z.array(createCommentInputSchema).min(1).max(100) });
 export const setFocusInputSchema = z.object({ target: focusTargetSchema, focused: z.boolean().default(true) }).strict();
@@ -21,12 +21,12 @@ export const setRelationInputSchema = z.union([
 ]).refine(v => v.sourceEventId !== v.targetEventId, 'Self relation');
 export const retireDependencyInputSchema = z.object({ retirementReason: z.string().trim().min(1).max(1000), expectedRevision });
 export const createDependencyInputSchema = z.object({ sourceTaskId: id, targetTaskId: id, expectedRevision }).refine(v => v.sourceTaskId !== v.targetTaskId, 'Self dependency');
-export const updateLayoutInputSchema = z.object({ positions: z.array(taskLayoutSchema).min(1) });
+export const updateLayoutInputSchema = z.object({ positions: z.array(taskLayoutSchema).min(1).refine(v => new Set(v.map(p => p.taskId)).size === v.length, 'Duplicate layout task IDs') });
 export const copyEventInputSchema = z.object({ title, mode: z.enum(['shallow', 'deep']) });
 // Client-local task keys are resolved atomically by the server, never UUID guesses.
 export const planEventInputSchema = createEventInputSchema.extend({
   dryRun: z.boolean().default(false),
-  tasks: z.array(createTaskInputSchema.extend({ key: z.string().min(1) })).default([]),
+  tasks: z.array(createTaskInputSchema.omit({ expectedRevision: true }).extend({ key: z.string().trim().min(1) })).default([]),
   edges: z.array(z.object({ sourceKey: z.string(), targetKey: z.string() })).default([]),
   relations: z.array(z.union([
     z.object({ kind: eventRelationKindSchema, targetEventId: id }).strict(),
@@ -36,6 +36,12 @@ export const planEventInputSchema = createEventInputSchema.extend({
 }).superRefine((v, ctx) => {
   const keys = new Set(v.tasks.map(t => t.key));
   if (keys.size !== v.tasks.length) ctx.addIssue({ code: 'custom', message: 'Duplicate task keys' });
+  const edges = new Set<string>();
+  v.edges.forEach((e, i) => {
+    const key = JSON.stringify([e.sourceKey, e.targetKey]);
+    if (edges.has(key)) ctx.addIssue({ code: 'custom', path: ['edges', i], message: 'Duplicate edge' });
+    edges.add(key);
+  });
   for (const e of v.edges) if (!keys.has(e.sourceKey) || !keys.has(e.targetKey) || e.sourceKey === e.targetKey) ctx.addIssue({ code: 'custom', message: 'Invalid edge keys' });
   if (v.focus?.type === 'tasks' && v.focus.taskKeys.some(k => !keys.has(k))) ctx.addIssue({ code: 'custom', message: 'Unknown focus task key' });
 });

@@ -3,12 +3,12 @@ import { uuidSchema, revisionSchema, eventKindSchema, eventPrioritySchema, proje
 import { labelSchema } from './legacyV3.js';
 import { taskSchema, dependencySchema, stateChangeSchema, taskMoveSchema } from './tasks.js';
 import { commentSchema } from './comments.js';
-import { eventRelationSchema } from './relations.js';
+import { hydratedEventRelationSchema } from './relations.js';
 export const eventRecordSchema = z.object({ id: uuidSchema, title: z.string(), description: z.string(), kind: eventKindSchema, priority: eventPrioritySchema, summary: z.string().nullable(), archivedAt: z.string().nullable(), createdAt: z.string(), updatedAt: z.string(), revision: revisionSchema });
 export const taskCountsSchema = z.object({ total: z.number().int().nonnegative(), notStarted: z.number().int().nonnegative(), inProgress: z.number().int().nonnegative(), paused: z.number().int().nonnegative(), completed: z.number().int().nonnegative() });
 export const eventSchema = eventRecordSchema.extend({ projectExecutionStatus: projectExecutionStatusSchema.nullable(), activityState: eventActivityStateSchema, taskCounts: taskCountsSchema, labels: z.array(labelSchema), isFocused: z.boolean(), isEventFocused: z.boolean(), focusedTaskIds: z.array(uuidSchema), previewTasks: z.array(taskSchema), previewDependencies: z.array(dependencySchema), previewFocusTaskId: uuidSchema.nullable(), previewLatestComments: z.array(commentSchema) });
 export const eventSummarySchema = eventSchema;
-export const eventGraphSchema = eventSchema.extend({ tasks: z.array(taskSchema), dependencies: z.array(dependencySchema), relations: z.array(eventRelationSchema), eventComments: z.array(commentSchema) });
+export const eventGraphSchema = eventSchema.extend({ tasks: z.array(taskSchema), dependencies: z.array(dependencySchema), relations: z.array(hydratedEventRelationSchema), eventComments: z.array(commentSchema) });
 export const taskDetailSchema = z.object({ task: taskSchema, event: eventSchema, comments: z.array(commentSchema), stateChanges: z.array(stateChangeSchema), moves: z.array(taskMoveSchema) });
 export type EventRecord = z.infer<typeof eventRecordSchema>;
 export type TaskCounts = z.infer<typeof taskCountsSchema>;

@@ -24,7 +24,7 @@ describe('XOR', () => {
 it('new comments trim and bound input, never accept ambiguous targets', () => {
   expect(createCommentInputSchema.parse({ eventId: id(1), content: ' hi ' })).toEqual({ eventId: id(1), content: 'hi', kind: 'note' });
   expect(createCommentInputSchema.safeParse({ eventId: id(1), taskId: id(2), content: 'hi' }).success).toBe(false);
-  expect(createCommentInputSchema.safeParse({ eventId: id(1), content: 'x'.repeat(1001) }).success).toBe(false);
+  expect(createCommentInputSchema.safeParse({ eventId: id(1), content: 'x'.repeat(4001) }).success).toBe(false);
 });
 it('updates never inject create defaults, revisions stay positive', () => {
   expect(updateEventInputSchema.parse({ summary: null })).toEqual({ summary: null });

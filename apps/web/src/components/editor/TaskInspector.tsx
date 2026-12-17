@@ -1,8 +1,14 @@
 import type { Comment, CommentKind, EventGraph, StateChange, Task, TaskStatus } from '@sagnex/contracts';
 import { Archive, ArchiveRestore, Check, MoveRight, Pause, Pin, PinOff, Play, Send } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import { commentKindText, formatDate, taskStatusText } from '../../api';
+import { useEffect, useRef, useState } from 'react';
+import { ApiError, commentKindText, formatDate, taskStatusText } from '../../api';
 import { EmojiTextInput } from '../EmojiTextInput';
+
+interface TaskDraft {
+  title?: string;
+  description?: string;
+  baseRevision: number;
+}
 
 interface TaskInspectorProps {
   graph: EventGraph;
@@ -11,7 +17,7 @@ interface TaskInspectorProps {
   history: StateChange[];
   comments: Comment[];
   autoFocusComment?: boolean;
-  onUpdate: (value: { title?: string; description?: string; expectedRevision?: number }) => void;
+  onUpdate: (value: { title?: string; description?: string; expectedRevision?: number }) => Promise<unknown>;
   onTransition: (status: TaskStatus, comment: string, onSuccess: () => void) => void;
   onToggleTaskFocus: () => void;
   onCreateComment: (content: string, kind: CommentKind, onSuccess: () => void) => void;
@@ -49,22 +55,93 @@ export function TaskInspector({
   commentPending,
   archivePending
 }: TaskInspectorProps) {
-  const [title, setTitle] = useState(task.title);
-  const [description, setDescription] = useState(task.description);
+  const [draft, setDraft] = useState<TaskDraft | null>(null);
+  const [conflictMessage, setConflictMessage] = useState('');
   const [statusComment, setStatusComment] = useState('');
   const [comment, setComment] = useState('');
   const [commentKind, setCommentKind] = useState<CommentKind>('note');
+  const onUpdateRef = useRef(onUpdate);
+  useEffect(() => {
+    onUpdateRef.current = onUpdate;
+  }, [onUpdate]);
 
   const readOnly = Boolean(graph.archivedAt || task.archivedAt);
+  const title = draft?.title ?? task.title;
+  const description = draft?.description ?? task.description;
+
+  const hasDirtyTitle = draft?.title !== undefined && draft.title !== task.title;
+  const hasDirtyDescription = draft?.description !== undefined && draft.description !== task.description;
+  const hasDirtyFields = hasDirtyTitle || hasDirtyDescription;
+
+  function patchDraft(patch: Partial<Pick<TaskDraft, 'title' | 'description'>>) {
+    setConflictMessage('');
+    setDraft((current) => {
+      const next: TaskDraft = {
+        baseRevision: current?.baseRevision ?? task.revision,
+        ...current,
+        ...patch
+      };
+      if (next.title === task.title) delete next.title;
+      if (next.description === task.description) delete next.description;
+      if (next.title === undefined && next.description === undefined) return null;
+      return next;
+    });
+  }
 
   useEffect(() => {
-    if (readOnly || !title.trim() || (title === task.title && description === task.description)) return;
-    const timer = window.setTimeout(
-      () => onUpdate({ title: title.trim(), description, expectedRevision: task.revision }),
-      600
-    );
+    if (readOnly || !draft || !hasDirtyFields || conflictMessage) return;
+    if (draft.title !== undefined && !draft.title.trim()) return;
+    const payload: { title?: string; description?: string; expectedRevision: number } = {
+      expectedRevision: draft.baseRevision
+    };
+    if (hasDirtyTitle && draft.title !== undefined) payload.title = draft.title.trim();
+    if (hasDirtyDescription && draft.description !== undefined) payload.description = draft.description;
+
+    const snapshot = { ...draft };
+    const timer = window.setTimeout(() => {
+      void onUpdateRef.current(payload)
+        .then((updated) => {
+          const nextRevision =
+            updated && typeof updated === 'object' && 'revision' in updated && typeof updated.revision === 'number'
+              ? updated.revision
+              : undefined;
+          setDraft((current) => {
+            if (!current) return null;
+            const next: TaskDraft = { ...current, baseRevision: nextRevision ?? current.baseRevision };
+            if (current.title === snapshot.title) delete next.title;
+            if (current.description === snapshot.description) delete next.description;
+            if (next.title === undefined && next.description === undefined) return null;
+            return next;
+          });
+          setConflictMessage('');
+        })
+        .catch((cause) => {
+          if (cause instanceof ApiError && cause.code === 'REVISION_CONFLICT') {
+            setConflictMessage('检测到外部更新（版本冲突），已停止自动覆盖本地草稿。');
+          }
+        });
+    }, 600);
     return () => window.clearTimeout(timer);
-  }, [description, onUpdate, readOnly, task.description, task.revision, task.title, title]);
+  }, [conflictMessage, draft, hasDirtyDescription, hasDirtyFields, hasDirtyTitle, readOnly]);
+
+  function forceOverwriteLatest() {
+    if (!draft) return;
+    const payload: { title?: string; description?: string; expectedRevision: number } = {
+      expectedRevision: task.revision
+    };
+    if (draft.title !== undefined && draft.title.trim()) payload.title = draft.title.trim();
+    if (draft.description !== undefined) payload.description = draft.description;
+    void onUpdateRef.current(payload)
+      .then(() => {
+        setDraft(null);
+        setConflictMessage('');
+      })
+      .catch((cause) => {
+        if (cause instanceof ApiError && cause.code === 'REVISION_CONFLICT') {
+          setConflictMessage('服务端又有新变更，请重试覆盖或放弃本地修改。');
+        }
+      });
+  }
 
   const incoming = graph.dependencies
     .filter((edge) => edge.retiredAt == null && edge.targetTaskId === task.id)
@@ -90,13 +167,26 @@ export function TaskInspector({
           )}
         </div>
         {task.archivedAt && <p className="module-notice error">该任务已软归档，恢复后可继续推进或编辑。</p>}
+        {conflictMessage && (
+          <div className="error-banner conflict-banner" role="alert">
+            <p>{conflictMessage}</p>
+            <div className="conflict-actions">
+              <button type="button" className="button small" onClick={() => { setDraft(null); setConflictMessage(''); }}>
+                放弃本地修改
+              </button>
+              <button type="button" className="button small primary" onClick={forceOverwriteLatest}>
+                以本地草稿覆盖最新
+              </button>
+            </div>
+          </div>
+        )}
         <label className="field compact">
           <span>标题</span>
-          <input value={title} onChange={(event) => setTitle(event.target.value)} disabled={readOnly} />
+          <input value={title} onChange={(event) => patchDraft({ title: event.target.value })} disabled={readOnly} />
         </label>
         <label className="field compact">
           <span>简介</span>
-          <textarea rows={4} value={description} onChange={(event) => setDescription(event.target.value)} disabled={readOnly} />
+          <textarea rows={4} value={description} onChange={(event) => patchDraft({ description: event.target.value })} disabled={readOnly} />
         </label>
         <div className="field compact">
           <span>前置任务</span>

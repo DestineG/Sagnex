@@ -1,5 +1,5 @@
-import type { Comment, EventRef, EventSummary, HydratedEventRelation, StateChange, TaskMove, TaskRef } from '@sagnex/contracts';
-import { useQuery } from '@tanstack/react-query';
+import type { Comment, EventRef, EventSummary, HydratedEventRelation, ReviewDigestResponse, StateChange, TaskMove, TaskRef, TimelineResponse } from '@sagnex/contracts';
+import { useInfiniteQuery } from '@tanstack/react-query';
 import {
   AlertTriangle,
   Archive,
@@ -50,11 +50,21 @@ function isEmptyArchivedShell(event: EventSummary): boolean {
   return event.archivedAt !== null && event.taskCounts.total === 0 && !event.summary?.trim();
 }
 
+function dedupeById<T extends { id: string }>(items: readonly T[]): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const item of items) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    out.push(item);
+  }
+  return out;
+}
+
 export function TimelinePage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const initialTab: TimelineTab = searchParams.get('tab') === 'timeline' ? 'timeline' : 'review';
-  const [tab, setTab] = useState<TimelineTab>(initialTab);
+  const tab: TimelineTab = searchParams.get('tab') === 'timeline' ? 'timeline' : 'review';
   const [rangeDays, setRangeDays] = useState<ReviewRangeDays>(7);
   const [onlyHighlights, setOnlyHighlights] = useState(true);
 
@@ -64,22 +74,69 @@ export function TimelinePage() {
     return { since: since.toISOString(), until: until.toISOString() };
   }, [rangeDays]);
 
-  const { data: review, isLoading: reviewLoading, error: reviewError } = useQuery({
+  const reviewQuery = useInfiniteQuery({
     queryKey: ['review', rangeDays],
-    queryFn: () => api.getReview({ since: reviewWindow.since, until: reviewWindow.until, limit: 100 }),
+    queryFn: ({ pageParam }) => api.getReview({
+      since: reviewWindow.since,
+      until: reviewWindow.until,
+      limit: 50,
+      cursor: pageParam
+    }),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (lastPage) => lastPage.cursor ?? undefined,
     enabled: tab === 'review',
     refetchOnMount: 'always'
   });
 
-  const { data: timeline, isLoading: timelineLoading, error: timelineError } = useQuery({
+  const timelineQuery = useInfiniteQuery({
     queryKey: ['timeline'],
-    queryFn: () => api.getTimeline({ limit: 100 }),
+    queryFn: ({ pageParam }) => api.getTimeline({ limit: 50, cursor: pageParam }),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (lastPage) => lastPage.cursor ?? undefined,
     enabled: tab === 'timeline',
     refetchOnMount: 'always'
   });
 
+  const review = useMemo<ReviewDigestResponse | undefined>(() => {
+    const pages = reviewQuery.data?.pages;
+    if (!pages || pages.length === 0) return undefined;
+    const first = pages[0]!;
+    const last = pages[pages.length - 1]!;
+    return {
+      since: first.since,
+      until: first.until,
+      cursor: last.cursor,
+      referencedEvents: dedupeById(pages.flatMap((page) => page.referencedEvents)),
+      referencedTasks: dedupeById(pages.flatMap((page) => page.referencedTasks)),
+      completedTasks: dedupeById(pages.flatMap((page) => page.completedTasks)),
+      comments: dedupeById(pages.flatMap((page) => page.comments)),
+      stateChanges: dedupeById(pages.flatMap((page) => page.stateChanges)),
+      moves: dedupeById(pages.flatMap((page) => page.moves)),
+      readyToArchiveProjects: dedupeById(pages.flatMap((page) => page.readyToArchiveProjects)),
+      stalledProjects: dedupeById(pages.flatMap((page) => page.stalledProjects))
+    };
+  }, [reviewQuery.data]);
+
+  const timeline = useMemo<TimelineResponse | undefined>(() => {
+    const pages = timelineQuery.data?.pages;
+    if (!pages || pages.length === 0) return undefined;
+    const first = pages[0]!;
+    const last = pages[pages.length - 1]!;
+    return {
+      since: first.since,
+      until: first.until,
+      cursor: last.cursor,
+      referencedEvents: dedupeById(pages.flatMap((page) => page.referencedEvents)),
+      referencedTasks: dedupeById(pages.flatMap((page) => page.referencedTasks)),
+      events: dedupeById(pages.flatMap((page) => page.events)),
+      comments: dedupeById(pages.flatMap((page) => page.comments)),
+      stateChanges: dedupeById(pages.flatMap((page) => page.stateChanges)),
+      moves: dedupeById(pages.flatMap((page) => page.moves)),
+      relations: dedupeById(pages.flatMap((page) => page.relations))
+    };
+  }, [timelineQuery.data]);
+
   function switchTab(next: TimelineTab) {
-    setTab(next);
     setSearchParams({ tab: next });
   }
 
@@ -248,10 +305,23 @@ export function TimelinePage() {
             )}
           </div>
 
-          {reviewError && <p className="page-error">{reviewError instanceof Error ? reviewError.message : '加载复盘失败'}</p>}
+          {reviewQuery.error && review && (
+            <div className="inline-retry-banner" role="alert">
+              <span>{reviewQuery.error instanceof Error ? reviewQuery.error.message : '加载更多复盘失败'}</span>
+              <button type="button" className="button small" onClick={() => void reviewQuery.refetch()}>重试</button>
+            </div>
+          )}
 
-          {reviewLoading ? (
+          {reviewQuery.isLoading ? (
             <div className="empty-state">正在汇总周期复盘...</div>
+          ) : reviewQuery.error && !review ? (
+            <div className="empty-state" role="alert">
+              <h2>无法加载周期复盘</h2>
+              <p>{reviewQuery.error instanceof Error ? reviewQuery.error.message : '加载复盘失败'}</p>
+              <button type="button" className="button primary" onClick={() => void reviewQuery.refetch()}>
+                重新加载
+              </button>
+            </div>
           ) : !review ? null : (
             <>
               <div className="review-kpi-grid">
@@ -397,6 +467,18 @@ export function TimelinePage() {
                   </ul>
                 </section>
               )}
+              {reviewQuery.hasNextPage && (
+                <div className="load-more-row">
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={reviewQuery.isFetchingNextPage}
+                    onClick={() => void reviewQuery.fetchNextPage()}
+                  >
+                    {reviewQuery.isFetchingNextPage ? '加载中...' : '加载更多复盘记录'}
+                  </button>
+                </div>
+              )}
             </>
           )}
         </div>
@@ -413,17 +495,43 @@ export function TimelinePage() {
             </button>
           </div>
 
-          {timelineError && <p className="page-error">{timelineError instanceof Error ? timelineError.message : '加载时间轴失败'}</p>}
+          {timelineQuery.error && timeline && (
+            <div className="inline-retry-banner" role="alert">
+              <span>{timelineQuery.error instanceof Error ? timelineQuery.error.message : '加载更多时间轴失败'}</span>
+              <button type="button" className="button small" onClick={() => void timelineQuery.refetch()}>重试</button>
+            </div>
+          )}
 
-          {timelineLoading ? (
+          {timelineQuery.isLoading ? (
             <div className="empty-state">正在加载人生时间轴...</div>
+          ) : timelineQuery.error && !timeline ? (
+            <div className="empty-state" role="alert">
+              <h2>无法加载人生时间轴</h2>
+              <p>{timelineQuery.error instanceof Error ? timelineQuery.error.message : '加载时间轴失败'}</p>
+              <button type="button" className="button primary" onClick={() => void timelineQuery.refetch()}>
+                重新加载
+              </button>
+            </div>
           ) : timelineGroups.length === 0 ? (
             <div className="empty-state">
               <h2>尚无高光演进记录</h2>
               <p>为已完结的战役补充复盘总结，或在推进过程中标记「决策 / 里程碑」，这里会自动沉淀为你的人生年鉴。</p>
+              {timelineQuery.hasNextPage && (
+                <div className="empty-state-actions">
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={timelineQuery.isFetchingNextPage}
+                    onClick={() => void timelineQuery.fetchNextPage()}
+                  >
+                    {timelineQuery.isFetchingNextPage ? '加载中...' : '加载更早记录'}
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
-            <div className="yearbook-stream">
+            <>
+              <div className="yearbook-stream">
               {timelineGroups.map((group) => (
                 <section key={group.month} className="yearbook-month">
                   <h2 className="yearbook-month-heading">{group.month}</h2>
@@ -520,7 +628,20 @@ export function TimelinePage() {
                   </div>
                 </section>
               ))}
-            </div>
+              </div>
+              {timelineQuery.hasNextPage && (
+                <div className="load-more-row">
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={timelineQuery.isFetchingNextPage}
+                    onClick={() => void timelineQuery.fetchNextPage()}
+                  >
+                    {timelineQuery.isFetchingNextPage ? '加载中...' : '加载更早记录'}
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
       )}

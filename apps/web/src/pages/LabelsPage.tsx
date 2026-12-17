@@ -137,7 +137,15 @@ export function LabelsPage({ embedded = false }: { embedded?: boolean }) {
   const [editing, setEditing] = useState<Label | 'new' | null>(null);
   const [deleting, setDeleting] = useState<Label | null>(null);
   const { data: labels = [], isLoading } = useQuery({ queryKey: ['labels'], queryFn: api.listLabels });
-  const refresh = async () => { await queryClient.invalidateQueries({ queryKey: ['labels'] }); await queryClient.invalidateQueries({ queryKey: ['events'] }); };
+  const refresh = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['labels'] }),
+      queryClient.invalidateQueries({ queryKey: ['events'] }),
+      queryClient.invalidateQueries({ queryKey: ['focus'] }),
+      queryClient.invalidateQueries({ queryKey: ['review'] }),
+      queryClient.invalidateQueries({ queryKey: ['timeline'] })
+    ]);
+  };
   const create = useMutation({ mutationFn: api.createLabel, onSuccess: async () => { setEditing(null); await refresh(); } });
   const update = useMutation({ mutationFn: ({ id, value }: { id: string; value: { name: string; color: string; icon: LabelIcon } }) => api.updateLabel(id, value), onSuccess: async () => { setEditing(null); await refresh(); } });
   const remove = useMutation({ mutationFn: api.deleteLabel, onSuccess: async () => { setDeleting(null); await refresh(); } });

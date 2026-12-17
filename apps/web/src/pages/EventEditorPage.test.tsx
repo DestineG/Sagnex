@@ -187,4 +187,137 @@ describe('EventEditorPage adaptive list/canvas mode, batch move flow, and succes
       retirementReason: '跨事件无损迁移，边界依赖退役留痕'
     }));
   });
+
+  it('MoveTasksDialog discards out-of-order preview responses, paginates target events, and invalidates task-redirect cache on move', async () => {
+    const sourceId = '11111111-1111-4111-8111-111111111111';
+    const targetAId = '22222222-2222-4222-8222-222222222222';
+    const targetBId = '33333333-3333-4333-8333-333333333333';
+    const taskA = makeTask(sourceId, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', '待迁任务', 'in_progress');
+    const taskB = makeTask(sourceId, 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', '留守任务', 'not_started');
+
+    const graph: EventGraph = {
+      ...makeEventSummary(sourceId, '源事件', 'collection'),
+      tasks: [taskA, taskB],
+      dependencies: [
+        { id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', sourceTaskId: taskA.id, targetTaskId: taskB.id, createdAt: now, retiredAt: null, retirementReason: null }
+      ],
+      relations: [],
+      eventComments: []
+    };
+
+    const previewA: MoveTasksPreviewResult = {
+      sourceEventId: sourceId,
+      targetEventId: targetAId,
+      tasks: [taskA],
+      retainedDependencies: [],
+      boundaryDependencies: [{
+        dependency: graph.dependencies[0]!,
+        sourceTask: taskA,
+        targetTask: taskB
+      }],
+      sourceRevision: 2,
+      targetRevision: 10,
+      offset: { x: 100, y: 0 },
+      layouts: [{ taskId: taskA.id, x: 100, y: 0 }],
+      planHash: 'stale-hash-A'
+    };
+
+    const previewB: MoveTasksPreviewResult = {
+      sourceEventId: sourceId,
+      targetEventId: targetBId,
+      tasks: [taskA],
+      retainedDependencies: [],
+      boundaryDependencies: [],
+      sourceRevision: 2,
+      targetRevision: 20,
+      offset: { x: 200, y: 0 },
+      layouts: [{ taskId: taskA.id, x: 200, y: 0 }],
+      planHash: 'fresh-hash-B'
+    };
+
+    let resolveA!: (value: MoveTasksPreviewResult) => void;
+    let resolveB!: (value: MoveTasksPreviewResult) => void;
+    const deferredA = new Promise<MoveTasksPreviewResult>((resolve) => { resolveA = resolve; });
+    const deferredB = new Promise<MoveTasksPreviewResult>((resolve) => { resolveB = resolve; });
+
+    vi.spyOn(api, 'getEvent').mockResolvedValue(graph);
+    const listEventsSpy = vi.spyOn(api, 'listEvents')
+      .mockResolvedValueOnce({
+        events: [makeEventSummary(sourceId, '源事件', 'collection'), makeEventSummary(targetAId, '慢响应目标 A', 'project')],
+        cursor: 'move-page-2'
+      })
+      .mockResolvedValueOnce({
+        events: [makeEventSummary(targetBId, '快响应目标 B', 'project')],
+        cursor: null
+      });
+
+    vi.spyOn(api, 'previewMoveTasks').mockImplementation((input) => {
+      if (input.targetEventId === targetAId) return deferredA;
+      return deferredB;
+    });
+
+    const applySpy = vi.spyOn(api, 'applyMoveTasks').mockResolvedValue({
+      tasks: [{ ...taskA, eventId: targetBId }],
+      moves: [],
+      retiredDependencies: [],
+      sourceRevision: 3,
+      targetRevision: 21,
+      operationKey: null
+    });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const invalidateSpy = vi.spyOn(client, 'invalidateQueries');
+
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={[`/events/${sourceId}`]}>
+          <Routes>
+            <Route path="/events/:eventId" element={<EventEditorPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    await waitFor(() => expect(screen.getByText('待迁任务')).toBeInTheDocument());
+    fireEvent.click(screen.getByLabelText('选择任务「待迁任务」用于迁移'));
+    fireEvent.click(screen.getByRole('button', { name: '迁移到其他事件…' }));
+
+    // Page 1 loaded -> load page 2 via cursor
+    await waitFor(() => expect(screen.getByRole('option', { name: /慢响应目标 A/ })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: '加载更多目标事件' }));
+    await waitFor(() => expect(screen.getByRole('option', { name: /快响应目标 B/ })).toBeInTheDocument());
+    expect(listEventsSpy).toHaveBeenLastCalledWith(expect.objectContaining({
+      archived: false,
+      limit: 50,
+      cursor: 'move-page-2'
+    }));
+
+    // Select target A (slow) then switch to target B (fast)
+    const select = screen.getByLabelText('选择目标事件');
+    fireEvent.change(select, { target: { value: targetAId } });
+    fireEvent.change(select, { target: { value: targetBId } });
+
+    // Resolve B first, then stale A arrives late
+    resolveB(previewB);
+    await waitFor(() => expect(screen.getByRole('button', { name: '确认迁移' })).not.toBeDisabled());
+
+    resolveA(previewA);
+    // Let microtasks flush and assert stale A did NOT overwrite B's preview or show A's boundary warning
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(screen.queryByText(/以下边界依赖无法跨事件保持活跃/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '确认迁移' }));
+    await waitFor(() => expect(applySpy).toHaveBeenCalledWith({
+      sourceEventId: sourceId,
+      targetEventId: targetBId,
+      taskIds: [taskA.id],
+      planHash: 'fresh-hash-B',
+      expectedSourceRevision: 2,
+      expectedTargetRevision: 20,
+      retireDependencyIds: []
+    }));
+
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['task-redirect'] });
+  });
 });

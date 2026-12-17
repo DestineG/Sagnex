@@ -398,7 +398,9 @@ function Editor({
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['event', graph.id] }),
       queryClient.invalidateQueries({ queryKey: ['events'] }),
-      queryClient.invalidateQueries({ queryKey: ['focus'] })
+      queryClient.invalidateQueries({ queryKey: ['focus'] }),
+      queryClient.invalidateQueries({ queryKey: ['review'] }),
+      queryClient.invalidateQueries({ queryKey: ['timeline'] })
     ]);
   };
 
@@ -534,12 +536,24 @@ function Editor({
   const updateEvent = useMutation({
     mutationFn: (value: UpdateEventInput) => api.updateEvent(graph.id, value),
     onSuccess: refresh,
-    onError: (cause) => setError(cause.message)
+    onError: (cause) => {
+      if (cause instanceof ApiError && cause.code === 'REVISION_CONFLICT') {
+        void queryClient.invalidateQueries({ queryKey: ['event', graph.id] });
+        return;
+      }
+      setError(cause instanceof Error ? cause.message : '更新事件失败');
+    }
   });
   const updateTask = useMutation({
     mutationFn: ({ id, value }: { id: string; value: { title?: string; description?: string; expectedRevision?: number } }) => api.updateTask(id, value),
     onSuccess: refresh,
-    onError: (cause) => setError(cause.message)
+    onError: (cause) => {
+      if (cause instanceof ApiError && cause.code === 'REVISION_CONFLICT') {
+        void queryClient.invalidateQueries({ queryKey: ['event', graph.id] });
+        return;
+      }
+      setError(cause instanceof Error ? cause.message : '更新任务失败');
+    }
   });
 
   const transition = useMutation({
@@ -947,7 +961,7 @@ function Editor({
               history={history}
               comments={comments}
               autoFocusComment={autoFocusComment}
-              onUpdate={(value) => updateTask.mutate({ id: selectedTask.id, value })}
+              onUpdate={(value) => updateTask.mutateAsync({ id: selectedTask.id, value })}
               onTransition={(status, comment, afterSuccess) => transition.mutate({
                 id: selectedTask.id,
                 status,
@@ -984,7 +998,7 @@ function Editor({
               key={graph.id}
               graph={graph}
               labels={labels}
-              onUpdate={(value) => updateEvent.mutate(value)}
+              onUpdate={(value) => updateEvent.mutateAsync(value)}
               onToggleEventFocus={() => toggleEventFocus.mutate()}
               onCreateEventComment={(content, kind, afterSuccess) => createComment.mutate({
                 target: { eventId: graph.id },
@@ -1022,7 +1036,8 @@ function Editor({
               }
               await Promise.all([
                 refresh(),
-                queryClient.invalidateQueries({ queryKey: ['event', targetEventId] })
+                queryClient.invalidateQueries({ queryKey: ['event', targetEventId] }),
+                queryClient.invalidateQueries({ queryKey: ['task-redirect'] })
               ]);
             }}
           />
@@ -1057,7 +1072,9 @@ export function EventEditorPage() {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['event', eventId] }),
       queryClient.invalidateQueries({ queryKey: ['events'] }),
-      queryClient.invalidateQueries({ queryKey: ['focus'] })
+      queryClient.invalidateQueries({ queryKey: ['focus'] }),
+      queryClient.invalidateQueries({ queryKey: ['review'] }),
+      queryClient.invalidateQueries({ queryKey: ['timeline'] })
     ]);
   };
 
@@ -1075,7 +1092,12 @@ export function EventEditorPage() {
   const copyEvent = useMutation({
     mutationFn: (input: CopyEventInput) => api.copyEvent(eventId, input),
     onSuccess: async (copied) => {
-      await queryClient.invalidateQueries({ queryKey: ['events'] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['events'] }),
+        queryClient.invalidateQueries({ queryKey: ['focus'] }),
+        queryClient.invalidateQueries({ queryKey: ['review'] }),
+        queryClient.invalidateQueries({ queryKey: ['timeline'] })
+      ]);
       navigate(`/events/${copied.id}`, { state: { returnTo } });
     }
   });

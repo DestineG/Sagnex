@@ -1,7 +1,7 @@
 import type { EventGraph, MoveTasksApplyResult, MoveTasksPreviewResult } from '@sagnex/contracts';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation } from '@tanstack/react-query';
 import { AlertTriangle, ArrowRight, CheckCircle2, RefreshCw } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { ApiError, api, eventKindShortText } from '../../api';
 import { Dialog } from '../Dialog';
 
@@ -15,49 +15,78 @@ interface MoveTasksDialogProps {
 const DEFAULT_RETIREMENT_REASON = '跨事件无损迁移，边界依赖退役留痕';
 
 export function MoveTasksDialog({ sourceGraph, taskIds, onClose, onMoved }: MoveTasksDialogProps) {
+  const [targetSearch, setTargetSearch] = useState('');
   const [targetEventId, setTargetEventId] = useState('');
   const [preview, setPreview] = useState<MoveTasksPreviewResult | null>(null);
   const [confirmRetire, setConfirmRetire] = useState(false);
   const [retirementReason, setRetirementReason] = useState(DEFAULT_RETIREMENT_REASON);
+  const [isPreviewLoading, setIsPreviewLoading] = useState(false);
   const [error, setError] = useState('');
 
-  const { data: candidatesResponse, isLoading: loadingTargets } = useQuery({
-    queryKey: ['events', 'move-targets'],
-    queryFn: () => api.listEvents({ archived: false, limit: 100 })
+  const requestSeqRef = useRef(0);
+  const activeTargetRef = useRef('');
+
+  const candidatesQuery = useInfiniteQuery({
+    queryKey: ['events', 'move-targets', targetSearch.trim()],
+    queryFn: ({ pageParam }) => api.listEvents({
+      archived: false,
+      search: targetSearch.trim() || undefined,
+      limit: 50,
+      cursor: pageParam
+    }),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (lastPage) => lastPage.cursor ?? undefined
   });
 
-  const targetEvents = (candidatesResponse?.events ?? []).filter((ev) => ev.id !== sourceGraph.id);
+  const targetEvents = (candidatesQuery.data?.pages ?? [])
+    .flatMap((page) => page.events)
+    .filter((ev, idx, arr) => ev.id !== sourceGraph.id && arr.findIndex((item) => item.id === ev.id) === idx);
 
   const previewMutation = useMutation({
-    mutationFn: (targetId: string) => api.previewMoveTasks({
-      sourceEventId: sourceGraph.id,
-      targetEventId: targetId,
-      taskIds
+    mutationFn: async ({ targetId, seq }: { targetId: string; seq: number }) => ({
+      result: await api.previewMoveTasks({
+        sourceEventId: sourceGraph.id,
+        targetEventId: targetId,
+        taskIds
+      }),
+      targetId,
+      seq
     }),
-    onSuccess: (result) => {
+    onSuccess: ({ result, targetId, seq }) => {
+      if (seq !== requestSeqRef.current || targetId !== activeTargetRef.current) return;
       setPreview(result);
       setConfirmRetire(result.boundaryDependencies.length === 0);
+      setIsPreviewLoading(false);
       setError('');
     },
-    onError: (cause) => {
+    onError: (cause, variables) => {
+      if (variables.seq !== requestSeqRef.current || variables.targetId !== activeTargetRef.current) return;
       setPreview(null);
+      setIsPreviewLoading(false);
       setError(cause instanceof Error ? cause.message : '生成迁移预览失败');
     }
   });
 
-  function handleSelectTarget(nextTargetId: string) {
+  function triggerPreview(nextTargetId: string) {
+    const seq = ++requestSeqRef.current;
+    activeTargetRef.current = nextTargetId;
     setTargetEventId(nextTargetId);
     setPreview(null);
     setConfirmRetire(false);
     setError('');
     if (nextTargetId) {
-      previewMutation.mutate(nextTargetId);
+      setIsPreviewLoading(true);
+      previewMutation.mutate({ targetId: nextTargetId, seq });
+    } else {
+      setIsPreviewLoading(false);
     }
   }
 
   const applyMutation = useMutation({
     mutationFn: async () => {
-      if (!preview) throw new Error('请先选择目标事件并生成迁移预览');
+      if (!preview || preview.targetEventId !== targetEventId) {
+        throw new Error('迁移预览与当前目标事件不一致，请重新预览');
+      }
       const retireDependencyIds = preview.boundaryDependencies.map((b) => b.dependency.id);
       return api.applyMoveTasks({
         sourceEventId: preview.sourceEventId,
@@ -82,10 +111,11 @@ export function MoveTasksDialog({ sourceGraph, taskIds, onClose, onMoved }: Move
     }
   });
 
-  const hasBoundary = (preview?.boundaryDependencies.length ?? 0) > 0;
+  const matchingPreview = preview && preview.targetEventId === targetEventId ? preview : null;
+  const hasBoundary = (matchingPreview?.boundaryDependencies.length ?? 0) > 0;
   const canSubmit = Boolean(
-    preview &&
-    !previewMutation.isPending &&
+    matchingPreview &&
+    !isPreviewLoading &&
     (!hasBoundary || (confirmRetire && retirementReason.trim().length > 0))
   );
 
@@ -110,36 +140,63 @@ export function MoveTasksDialog({ sourceGraph, taskIds, onClose, onMoved }: Move
       </p>
 
       <label className="field">
+        <span>筛选目标事件（服务端搜索）</span>
+        <input
+          value={targetSearch}
+          onChange={(e) => setTargetSearch(e.target.value)}
+          placeholder="输入关键词缩小目标事件范围…"
+          aria-label="搜索目标事件"
+        />
+      </label>
+
+      {candidatesQuery.error && (
+        <div className="error-banner inline-retry-banner">
+          <span>加载目标事件失败：{candidatesQuery.error instanceof Error ? candidatesQuery.error.message : '请重试'}</span>
+          <button type="button" className="button small" onClick={() => void candidatesQuery.refetch()}>重试</button>
+        </div>
+      )}
+
+      <label className="field">
         <span>目标事件</span>
         <select
           className="priority-filter-select"
           aria-label="选择目标事件"
           value={targetEventId}
-          disabled={loadingTargets || applyMutation.isPending}
-          onChange={(e) => handleSelectTarget(e.target.value)}
+          disabled={candidatesQuery.isLoading || applyMutation.isPending}
+          onChange={(e) => triggerPreview(e.target.value)}
         >
-          <option value="">{loadingTargets ? '正在加载事件列表...' : '请选择目标事件'}</option>
+          <option value="">{candidatesQuery.isLoading ? '正在加载事件列表...' : '请选择目标事件'}</option>
           {targetEvents.map((ev) => (
             <option key={ev.id} value={ev.id}>
               [{eventKindShortText[ev.kind]}] {ev.title}
             </option>
           ))}
         </select>
+        {candidatesQuery.hasNextPage && (
+          <button
+            type="button"
+            className="button small"
+            disabled={candidatesQuery.isFetchingNextPage}
+            onClick={() => void candidatesQuery.fetchNextPage()}
+          >
+            {candidatesQuery.isFetchingNextPage ? '加载中...' : '加载更多目标事件'}
+          </button>
+        )}
       </label>
 
-      {previewMutation.isPending && <p className="muted">正在计算迁移预览与依赖影响...</p>}
+      {isPreviewLoading && <p className="muted">正在计算迁移预览与依赖影响...</p>}
 
-      {preview && (
+      {matchingPreview && (
         <div className="move-preview-box">
           <div className="move-preview-stats">
-            <span><CheckCircle2 className="task-dot completed" /> 迁入任务 <strong>{preview.tasks.length}</strong> 项</span>
-            <span>保留内部依赖 <strong>{preview.retainedDependencies.length}</strong> 条</span>
-            <span>跨事件边界依赖 <strong>{preview.boundaryDependencies.length}</strong> 条</span>
+            <span><CheckCircle2 className="task-dot completed" /> 迁入任务 <strong>{matchingPreview.tasks.length}</strong> 项</span>
+            <span>保留内部依赖 <strong>{matchingPreview.retainedDependencies.length}</strong> 条</span>
+            <span>跨事件边界依赖 <strong>{matchingPreview.boundaryDependencies.length}</strong> 条</span>
             <button
               type="button"
               className="button small"
-              onClick={() => previewMutation.mutate(targetEventId)}
-              disabled={previewMutation.isPending}
+              onClick={() => triggerPreview(targetEventId)}
+              disabled={isPreviewLoading}
             >
               <RefreshCw />重新预览
             </button>
@@ -152,7 +209,7 @@ export function MoveTasksDialog({ sourceGraph, taskIds, onClose, onMoved }: Move
                 <strong>以下边界依赖无法跨事件保持活跃，迁移后将软退役留痕：</strong>
               </header>
               <ul>
-                {preview.boundaryDependencies.map((entry) => (
+                {matchingPreview.boundaryDependencies.map((entry) => (
                   <li key={entry.dependency.id}>
                     <span>{entry.sourceTask.title}</span>
                     <ArrowRight />
@@ -166,7 +223,7 @@ export function MoveTasksDialog({ sourceGraph, taskIds, onClose, onMoved }: Move
                   checked={confirmRetire}
                   onChange={(e) => setConfirmRetire(e.target.checked)}
                 />
-                <span>我确认将上述 {preview.boundaryDependencies.length} 条边界依赖标记为退役留痕</span>
+                <span>我确认将上述 {matchingPreview.boundaryDependencies.length} 条边界依赖标记为退役留痕</span>
               </label>
               <label className="field compact">
                 <span>退役原因</span>

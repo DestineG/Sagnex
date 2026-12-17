@@ -8,20 +8,27 @@ import type {
   SetRelationInput,
   UpdateEventInput
 } from '@sagnex/contracts';
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { GitBranch, Pin, PinOff, Plus, Send, Trash2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { api, commentKindText, eventKindShortText, formatDate, relationKindText } from '../../api';
+import { ApiError, api, commentKindText, eventKindShortText, formatDate, relationKindText } from '../../api';
 import { EmojiTextInput } from '../EmojiTextInput';
 import { KindSegmented } from '../KindBadge';
 import { LabelPicker } from '../LabelPicker';
 import { PrioritySegmented } from '../PriorityBadge';
 
+interface EventDraft {
+  title?: string;
+  description?: string;
+  summary?: string;
+  baseRevision: number;
+}
+
 interface EventInspectorProps {
   graph: EventGraph;
   labels: Label[];
-  onUpdate: (value: UpdateEventInput) => void;
+  onUpdate: (value: UpdateEventInput) => Promise<unknown>;
   onToggleEventFocus: () => void;
   onCreateEventComment: (content: string, kind: CommentKind, onSuccess: () => void) => void;
   onCreateRelation: (input: SetRelationInput, onSuccess: () => void) => void;
@@ -50,55 +57,134 @@ export function EventInspector({
   relationPending
 }: EventInspectorProps) {
   const navigate = useNavigate();
-  const [title, setTitle] = useState(graph.title);
-  const [description, setDescription] = useState(graph.description);
-  const [summary, setSummary] = useState(graph.summary ?? '');
+  const [draft, setDraft] = useState<EventDraft | null>(null);
+  const [conflictMessage, setConflictMessage] = useState('');
   const [commentText, setCommentText] = useState('');
   const [commentKind, setCommentKind] = useState<CommentKind>('decision');
   const [addingRelation, setAddingRelation] = useState(false);
   const [relKind, setRelKind] = useState<EventRelationKind>('follows');
+  const [relSearch, setRelSearch] = useState('');
   const [relTargetEventId, setRelTargetEventId] = useState('');
   const [relTargetTaskId, setRelTargetTaskId] = useState('');
+  const onUpdateRef = useRef(onUpdate);
+  useEffect(() => {
+    onUpdateRef.current = onUpdate;
+  }, [onUpdate]);
 
-  const { data: allEventsResponse } = useQuery({
-    queryKey: ['events', 'relation-targets'],
-    queryFn: () => api.listEvents({ limit: 100 }),
+  const relationEventsQuery = useInfiniteQuery({
+    queryKey: ['events', 'relation-targets', relSearch.trim()],
+    queryFn: ({ pageParam }) => api.listEvents({
+      search: relSearch.trim() || undefined,
+      limit: 50,
+      cursor: pageParam
+    }),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (lastPage) => lastPage.cursor ?? undefined,
     enabled: addingRelation
   });
+
   const { data: targetEventDetail } = useQuery({
     queryKey: ['event', relTargetEventId],
     queryFn: () => api.getEvent(relTargetEventId),
     enabled: addingRelation && relKind === 'contributes_to' && Boolean(relTargetEventId)
   });
 
-  useEffect(() => {
-    const normalizedSummary = summary.trim() ? summary : null;
-    const originalSummary = graph.summary ?? null;
-    if (
-      graph.archivedAt ||
-      !title.trim() ||
-      (title === graph.title && description === graph.description && normalizedSummary === originalSummary)
-    ) {
-      return;
-    }
-    const timer = window.setTimeout(
-      () => onUpdate({
-        title: title.trim(),
-        description,
-        summary: normalizedSummary,
-        expectedRevision: graph.revision
-      }),
-      600
-    );
-    return () => window.clearTimeout(timer);
-  }, [description, graph.archivedAt, graph.description, graph.revision, graph.summary, graph.title, onUpdate, summary, title]);
-
   const readOnly = Boolean(graph.archivedAt);
+  const serverSummary = graph.summary ?? '';
+  const title = draft?.title ?? graph.title;
+  const description = draft?.description ?? graph.description;
+  const summary = draft?.summary ?? serverSummary;
+
+  const hasDirtyTitle = draft?.title !== undefined && draft.title !== graph.title;
+  const hasDirtyDescription = draft?.description !== undefined && draft.description !== graph.description;
+  const hasDirtySummary = draft?.summary !== undefined && draft.summary !== serverSummary;
+  const hasDirtyFields = hasDirtyTitle || hasDirtyDescription || hasDirtySummary;
+
+  function patchDraft(patch: Partial<Pick<EventDraft, 'title' | 'description' | 'summary'>>) {
+    setConflictMessage('');
+    setDraft((current) => {
+      const next: EventDraft = {
+        baseRevision: current?.baseRevision ?? graph.revision,
+        ...current,
+        ...patch
+      };
+      if (next.title === graph.title) delete next.title;
+      if (next.description === graph.description) delete next.description;
+      if (next.summary === serverSummary) delete next.summary;
+      if (next.title === undefined && next.description === undefined && next.summary === undefined) return null;
+      return next;
+    });
+  }
+
+  useEffect(() => {
+    if (readOnly || !draft || !hasDirtyFields || conflictMessage) return;
+    if (draft.title !== undefined && !draft.title.trim()) return;
+    const payload: UpdateEventInput = { expectedRevision: draft.baseRevision };
+    if (hasDirtyTitle && draft.title !== undefined) payload.title = draft.title.trim();
+    if (hasDirtyDescription && draft.description !== undefined) payload.description = draft.description;
+    if (hasDirtySummary && draft.summary !== undefined) payload.summary = draft.summary.trim() ? draft.summary : null;
+
+    const snapshot = { ...draft };
+    const timer = window.setTimeout(() => {
+      void onUpdateRef.current(payload)
+        .then((updated) => {
+          const nextRevision =
+            updated && typeof updated === 'object' && 'revision' in updated && typeof updated.revision === 'number'
+              ? updated.revision
+              : undefined;
+          setDraft((current) => {
+            if (!current) return null;
+            const next: EventDraft = { ...current, baseRevision: nextRevision ?? current.baseRevision };
+            if (current.title === snapshot.title) delete next.title;
+            if (current.description === snapshot.description) delete next.description;
+            if (current.summary === snapshot.summary) delete next.summary;
+            if (next.title === undefined && next.description === undefined && next.summary === undefined) return null;
+            return next;
+          });
+          setConflictMessage('');
+        })
+        .catch((cause) => {
+          if (cause instanceof ApiError && cause.code === 'REVISION_CONFLICT') {
+            setConflictMessage('检测到外部更新（版本冲突），已停止自动覆盖本地草稿。');
+          }
+        });
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [conflictMessage, draft, hasDirtyDescription, hasDirtyFields, hasDirtySummary, hasDirtyTitle, readOnly]);
+
+  function submitImmediateUpdate(payload: UpdateEventInput) {
+    void onUpdateRef.current(payload).catch((cause) => {
+      if (cause instanceof ApiError && cause.code === 'REVISION_CONFLICT') {
+        setConflictMessage('检测到外部更新（版本冲突），已自动刷新最新版本，请重新操作。');
+      }
+    });
+  }
+
+  function forceOverwriteLatest() {
+    if (!draft) return;
+    const payload: UpdateEventInput = { expectedRevision: graph.revision };
+    if (draft.title !== undefined && draft.title.trim()) payload.title = draft.title.trim();
+    if (draft.description !== undefined) payload.description = draft.description;
+    if (draft.summary !== undefined) payload.summary = draft.summary.trim() ? draft.summary : null;
+    void onUpdateRef.current(payload)
+      .then(() => {
+        setDraft(null);
+        setConflictMessage('');
+      })
+      .catch((cause) => {
+        if (cause instanceof ApiError && cause.code === 'REVISION_CONFLICT') {
+          setConflictMessage('服务端又有新变更，请重试覆盖或放弃本地修改。');
+        }
+      });
+  }
+
   const selectedLabels = graph.labels.map((label) => label.id);
   const completed = graph.taskCounts.completed;
   const total = graph.taskCounts.total;
   const pending = total - completed;
-  const candidateEvents = (allEventsResponse?.events ?? []).filter((ev) => ev.id !== graph.id);
+  const candidateEvents = (relationEventsQuery.data?.pages ?? [])
+    .flatMap((page) => page.events)
+    .filter((ev, idx, arr) => ev.id !== graph.id && arr.findIndex((item) => item.id === ev.id) === idx);
   const targetTasks = (targetEventDetail?.tasks ?? []).filter((t) => t.archivedAt == null);
 
   function submitRelation() {
@@ -108,6 +194,7 @@ export function EventInspector({
       : { sourceEventId: graph.id, kind: relKind, targetEventId: relTargetEventId };
     onCreateRelation(input, () => {
       setAddingRelation(false);
+      setRelSearch('');
       setRelTargetEventId('');
       setRelTargetTaskId('');
     });
@@ -129,9 +216,22 @@ export function EventInspector({
             </button>
           )}
         </div>
+        {conflictMessage && (
+          <div className="error-banner conflict-banner" role="alert">
+            <p>{conflictMessage}</p>
+            <div className="conflict-actions">
+              <button type="button" className="button small" onClick={() => { setDraft(null); setConflictMessage(''); }}>
+                放弃本地修改
+              </button>
+              <button type="button" className="button small primary" onClick={forceOverwriteLatest}>
+                以本地草稿覆盖最新
+              </button>
+            </div>
+          </div>
+        )}
         <label className="field compact">
           <span>标题</span>
-          <input value={title} onChange={(event) => setTitle(event.target.value)} disabled={readOnly} />
+          <input value={title} onChange={(event) => patchDraft({ title: event.target.value })} disabled={readOnly} />
         </label>
         <div className="field compact">
           <span>类型</span>
@@ -139,19 +239,19 @@ export function EventInspector({
             compact
             value={graph.kind}
             disabled={readOnly}
-            onChange={(kind: EventKind) => onUpdate({ kind, expectedRevision: graph.revision })}
+            onChange={(kind: EventKind) => submitImmediateUpdate({ kind, expectedRevision: graph.revision })}
           />
         </div>
         <label className="field compact">
           <span>简介（Before · 立项意图）</span>
-          <EmojiTextInput rows={3} value={description} onChange={setDescription} maxLength={2000} disabled={readOnly} />
+          <EmojiTextInput rows={3} value={description} onChange={(val) => patchDraft({ description: val })} maxLength={2000} disabled={readOnly} />
         </label>
         <label className="field compact">
           <span>复盘总结（After · 阶段结论）</span>
           <textarea
             rows={3}
             value={summary}
-            onChange={(event) => setSummary(event.target.value)}
+            onChange={(event) => patchDraft({ summary: event.target.value })}
             maxLength={20000}
             disabled={readOnly}
             placeholder="阶段结项或复盘结论，将呈现在人生时间轴"
@@ -163,7 +263,7 @@ export function EventInspector({
         <p className="inspector-label">优先级</p>
         <PrioritySegmented
           value={graph.priority}
-          onChange={(priority: EventPriority) => onUpdate({ priority, expectedRevision: graph.revision })}
+          onChange={(priority: EventPriority) => submitImmediateUpdate({ priority, expectedRevision: graph.revision })}
           disabled={readOnly}
         />
       </section>
@@ -173,7 +273,7 @@ export function EventInspector({
         <LabelPicker
           labels={labels}
           selectedIds={selectedLabels}
-          onChange={(labelIds) => onUpdate({ labelIds, expectedRevision: graph.revision })}
+          onChange={(labelIds) => submitImmediateUpdate({ labelIds, expectedRevision: graph.revision })}
           disabled={readOnly}
         />
       </section>
@@ -224,6 +324,17 @@ export function EventInspector({
                 反哺 (contributes)
               </button>
             </div>
+            <input
+              value={relSearch}
+              onChange={(e) => setRelSearch(e.target.value)}
+              placeholder="搜索目标事件…"
+              aria-label="搜索关联目标事件"
+            />
+            {relationEventsQuery.error && (
+              <p className="field-error">
+                加载目标事件失败，请稍后重试
+              </p>
+            )}
             <select
               className="priority-filter-select"
               aria-label="关联目标事件"
@@ -237,6 +348,16 @@ export function EventInspector({
                 </option>
               ))}
             </select>
+            {relationEventsQuery.hasNextPage && (
+              <button
+                type="button"
+                className="button small"
+                disabled={relationEventsQuery.isFetchingNextPage}
+                onClick={() => void relationEventsQuery.fetchNextPage()}
+              >
+                {relationEventsQuery.isFetchingNextPage ? '加载中...' : '加载更多事件'}
+              </button>
+            )}
             {relKind === 'contributes_to' && relTargetEventId && (
               <select
                 className="priority-filter-select"

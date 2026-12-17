@@ -179,4 +179,100 @@ describe('TimelinePage dual tabs (周期复盘 & 人生时间轴)', () => {
     expect(screen.getByText('成功上线首批优化算子，吞吐提升 35%')).toBeInTheDocument();
     expect(screen.queryByText('已合并旧空壳')).not.toBeInTheDocument();
   });
+
+  it('supports cursor pagination and retryable error recovery on Review and Timeline tabs', async () => {
+    const reviewPage1: ReviewDigestResponse = {
+      since: '2026-12-10T10:00:00.000Z',
+      until: now,
+      cursor: 'rev-cursor-2',
+      referencedEvents: [],
+      referencedTasks: [],
+      completedTasks: [],
+      comments: [{
+        id: '11111111-1111-4111-8111-111111111111',
+        eventId: '99999999-9999-4999-8999-999999999999',
+        taskId: null,
+        kind: 'decision',
+        content: '第一页关键决策',
+        createdAt: now,
+        eventIdAtRecord: null
+      }],
+      stateChanges: [],
+      moves: [],
+      readyToArchiveProjects: [],
+      stalledProjects: []
+    };
+    const reviewPage2: ReviewDigestResponse = {
+      ...reviewPage1,
+      cursor: null,
+      comments: [{
+        id: '22222222-2222-4222-8222-222222222222',
+        eventId: '99999999-9999-4999-8999-999999999999',
+        taskId: null,
+        kind: 'milestone',
+        content: '第二页里程碑',
+        createdAt: '2026-12-11T10:00:00.000Z',
+        eventIdAtRecord: null
+      }]
+    };
+
+    const timelinePage1: TimelineResponse = {
+      since: '2025-01-01T00:00:00.000Z',
+      until: now,
+      cursor: 'tl-cursor-2',
+      referencedEvents: [],
+      referencedTasks: [],
+      events: [makeSummary({
+        id: '33333333-3333-4333-8333-333333333333',
+        title: '第一页结项战役',
+        archivedAt: '2026-11-30T10:00:00.000Z',
+        summary: '第一页复盘总结'
+      })],
+      comments: [],
+      stateChanges: [],
+      moves: [],
+      relations: []
+    };
+    const timelinePage2: TimelineResponse = {
+      ...timelinePage1,
+      cursor: null,
+      events: [makeSummary({
+        id: '44444444-4444-4444-8444-444444444444',
+        title: '第二页更早战役',
+        archivedAt: '2025-10-15T10:00:00.000Z',
+        summary: '更早阶段的沉淀'
+      })]
+    };
+
+    const reviewSpy = vi.spyOn(api, 'getReview')
+      .mockRejectedValueOnce(new Error('复盘接口异常'))
+      .mockResolvedValueOnce(reviewPage1)
+      .mockResolvedValueOnce(reviewPage2);
+    const timelineSpy = vi.spyOn(api, 'getTimeline')
+      .mockResolvedValueOnce(timelinePage1)
+      .mockResolvedValueOnce(timelinePage2);
+
+    renderTimeline();
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('复盘接口异常'));
+
+    fireEvent.click(screen.getByRole('button', { name: '重新加载' }));
+    await waitFor(() => expect(screen.getAllByText('第一页关键决策').length).toBeGreaterThanOrEqual(1));
+
+    fireEvent.click(screen.getByRole('button', { name: '加载更多复盘记录' }));
+    await waitFor(() => expect(screen.getAllByText('第二页里程碑').length).toBeGreaterThanOrEqual(1));
+    expect(reviewSpy).toHaveBeenLastCalledWith(expect.objectContaining({
+      cursor: 'rev-cursor-2',
+      limit: 50
+    }));
+
+    fireEvent.click(screen.getByRole('tab', { name: '人生时间轴' }));
+    await waitFor(() => expect(screen.getByText('第一页结项战役')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: '加载更早记录' }));
+    await waitFor(() => expect(screen.getByText('第二页更早战役')).toBeInTheDocument());
+    expect(timelineSpy).toHaveBeenLastCalledWith(expect.objectContaining({
+      cursor: 'tl-cursor-2',
+      limit: 50
+    }));
+  });
 });

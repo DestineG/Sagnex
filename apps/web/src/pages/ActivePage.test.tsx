@@ -215,4 +215,61 @@ describe('ActivePage v10 Focus Workbench', () => {
     await waitFor(() => expect(screen.getByText('当前工作集为空')).toBeInTheDocument());
     expect(screen.getByRole('button', { name: '前往主存全景挑选' })).toBeInTheDocument();
   });
+
+  it('shows retryable error state when getFocus fails and supports pagination in active-unfocused drawer', async () => {
+    const unfocusedPage1 = makeEvent({
+      id: '66666666-6666-4666-8666-666666666666',
+      title: '活跃未关注事件一',
+      kind: 'domain',
+      isFocused: false,
+      isEventFocused: false
+    });
+    const unfocusedPage2 = makeEvent({
+      id: '77777777-7777-4777-8777-777777777777',
+      title: '活跃未关注事件二',
+      kind: 'domain',
+      isFocused: false,
+      isEventFocused: false
+    });
+
+    vi.spyOn(api, 'getFocus')
+      .mockRejectedValueOnce(new Error('服务暂时不可达'))
+      .mockResolvedValueOnce({
+        projects: [],
+        domainsAndCollections: [],
+        practices: [],
+        inboxEventId: null,
+        inboxPendingCount: 0,
+        stalledProjectCount: 0,
+        readyToArchiveProjectCount: 0,
+        activeUnfocusedCount: 2
+      });
+
+    const listEventsSpy = vi.spyOn(api, 'listEvents')
+      .mockResolvedValueOnce({ events: [unfocusedPage1], cursor: 'unfocused-cursor-2' })
+      .mockResolvedValueOnce({ events: [unfocusedPage2], cursor: null });
+
+    renderActivePage();
+
+    // Must NOT show empty state when getFocus fails
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('服务暂时不可达'));
+    expect(screen.queryByText('当前工作集为空')).not.toBeInTheDocument();
+
+    // Retry recovers
+    fireEvent.click(screen.getByRole('button', { name: '重新加载' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /^活跃未关注/ })).toBeInTheDocument());
+
+    // Open drawer and load page 2 via cursor
+    fireEvent.click(screen.getByRole('button', { name: /^活跃未关注/ }));
+    await waitFor(() => expect(screen.getByText('活跃未关注事件一')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: '加载更多' }));
+    await waitFor(() => expect(screen.getByText('活跃未关注事件二')).toBeInTheDocument());
+    expect(listEventsSpy).toHaveBeenLastCalledWith(expect.objectContaining({
+      active: true,
+      focused: false,
+      archived: false,
+      cursor: 'unfocused-cursor-2',
+      limit: 50
+    }));
+  });
 });

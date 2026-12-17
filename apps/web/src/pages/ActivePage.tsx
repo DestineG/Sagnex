@@ -1,5 +1,5 @@
-import type { Comment, FocusEventGroup, Task, TaskStatus } from '@sagnex/contracts';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import type { Comment, EventSummary, FocusEventGroup, Task, TaskStatus } from '@sagnex/contracts';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toBlob } from 'html-to-image';
 import {
   AlertTriangle,
@@ -347,22 +347,45 @@ export function ActivePage() {
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState('');
 
-  const { data: workspace, isLoading } = useQuery({
+  const focusQuery = useQuery({
     queryKey: ['focus'],
     queryFn: api.getFocus,
     refetchOnMount: 'always'
   });
+  const workspace = focusQuery.data;
   const { data: labels = [] } = useQuery({ queryKey: ['labels'], queryFn: api.listLabels });
-  const { data: unfocusedList, isLoading: unfocusedLoading } = useQuery({
+  const unfocusedQuery = useInfiniteQuery({
     queryKey: ['events', 'active-unfocused'],
-    queryFn: () => api.listEvents({ active: true, focused: false, archived: false, limit: 50 }),
+    queryFn: ({ pageParam }) => api.listEvents({
+      active: true,
+      focused: false,
+      archived: false,
+      limit: 50,
+      cursor: pageParam
+    }),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (lastPage) => lastPage.cursor ?? undefined,
     enabled: unfocusedDrawerOpen
   });
+  const unfocusedEvents = useMemo(() => {
+    const seen = new Set<string>();
+    const list: EventSummary[] = [];
+    for (const page of unfocusedQuery.data?.pages ?? []) {
+      for (const event of page.events) {
+        if (seen.has(event.id)) continue;
+        seen.add(event.id);
+        list.push(event);
+      }
+    }
+    return list;
+  }, [unfocusedQuery.data]);
 
   const refreshAll = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['focus'] }),
-      queryClient.invalidateQueries({ queryKey: ['events'] })
+      queryClient.invalidateQueries({ queryKey: ['events'] }),
+      queryClient.invalidateQueries({ queryKey: ['review'] }),
+      queryClient.invalidateQueries({ queryKey: ['timeline'] })
     ]);
   };
 
@@ -495,41 +518,83 @@ export function ActivePage() {
               <X />
             </button>
           </header>
-          {unfocusedLoading ? (
+          {unfocusedQuery.isLoading ? (
             <p className="unfocused-drawer-empty">正在读取...</p>
-          ) : (unfocusedList?.events.length ?? 0) === 0 ? (
+          ) : unfocusedQuery.error && unfocusedEvents.length === 0 ? (
+            <div className="inline-retry-banner" role="alert">
+              <span>{unfocusedQuery.error instanceof Error ? unfocusedQuery.error.message : '加载活跃未关注事件失败'}</span>
+              <button type="button" className="button small" onClick={() => void unfocusedQuery.refetch()}>重新加载</button>
+            </div>
+          ) : unfocusedEvents.length === 0 ? (
             <p className="unfocused-drawer-empty">所有活跃事件均已在当前关注中。</p>
           ) : (
-            <div className="unfocused-drawer-list">
-              {unfocusedList!.events.map((event) => (
-                <div key={event.id} className="unfocused-drawer-row">
+            <>
+              {unfocusedQuery.error && (
+                <div className="inline-retry-banner" role="alert">
+                  <span>{unfocusedQuery.error instanceof Error ? unfocusedQuery.error.message : '加载更多失败'}</span>
+                  <button type="button" className="button small" onClick={() => void unfocusedQuery.refetch()}>重试</button>
+                </div>
+              )}
+              <div className="unfocused-drawer-list">
+                {unfocusedEvents.map((event) => (
+                  <div key={event.id} className="unfocused-drawer-row">
+                    <button
+                      type="button"
+                      className="unfocused-drawer-info"
+                      onClick={() => navigate(`/events/${event.id}`, { state: { returnTo: '/' } })}
+                    >
+                      <strong>{event.title}</strong>
+                      <KindBadge kind={event.kind} showProject />
+                      <PriorityBadge priority={event.priority} />
+                      <span className="muted">进行中 {event.taskCounts.inProgress}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="button small primary"
+                      disabled={addEventFocus.isPending}
+                      onClick={() => addEventFocus.mutate(event.id)}
+                    >
+                      <Pin />加入关注
+                    </button>
+                  </div>
+                ))}
+              </div>
+              {unfocusedQuery.hasNextPage && (
+                <div className="load-more-row">
                   <button
                     type="button"
-                    className="unfocused-drawer-info"
-                    onClick={() => navigate(`/events/${event.id}`, { state: { returnTo: '/' } })}
+                    className="button small"
+                    disabled={unfocusedQuery.isFetchingNextPage}
+                    onClick={() => void unfocusedQuery.fetchNextPage()}
                   >
-                    <strong>{event.title}</strong>
-                    <KindBadge kind={event.kind} showProject />
-                    <PriorityBadge priority={event.priority} />
-                    <span className="muted">进行中 {event.taskCounts.inProgress}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="button small primary"
-                    disabled={addEventFocus.isPending}
-                    onClick={() => addEventFocus.mutate(event.id)}
-                  >
-                    <Pin />加入关注
+                    {unfocusedQuery.isFetchingNextPage ? '加载中...' : '加载更多'}
                   </button>
                 </div>
-              ))}
-            </div>
+              )}
+            </>
           )}
         </aside>
       )}
 
-      {isLoading ? (
+      {focusQuery.error && workspace && (
+        <div className="inline-retry-banner" role="alert">
+          <span>{focusQuery.error instanceof Error ? focusQuery.error.message : '刷新聚焦工作台失败'}</span>
+          <button type="button" className="button small" onClick={() => void focusQuery.refetch()}>重试</button>
+        </div>
+      )}
+
+      {focusQuery.isLoading ? (
         <div className="empty-state">正在加载聚焦工作台...</div>
+      ) : focusQuery.error && !workspace ? (
+        <div className="empty-state" role="alert">
+          <h2>无法加载聚焦工作台</h2>
+          <p>{focusQuery.error instanceof Error ? focusQuery.error.message : '加载聚焦数据失败'}</p>
+          <div className="empty-state-actions">
+            <button className="button primary" type="button" onClick={() => void focusQuery.refetch()}>
+              重新加载
+            </button>
+          </div>
+        </div>
       ) : totalFocused === 0 ? (
         <div className="empty-state">
           <h2>当前工作集为空</h2>

@@ -47,7 +47,9 @@ export function createApp(
   const queries = new Queries(store);
   const scheduler = new BackupScheduler(
     context,
-    join(store.getBackupDirectory() ?? "data/backups", "auto"),
+    store.getBackupDirectory()
+      ? join(store.getBackupDirectory()!, "auto")
+      : null,
     webdav,
   );
   app.addHook("onClose", () => scheduler.close());
@@ -365,9 +367,7 @@ export function createApp(
     store.copyEvent(id(r), r.body),
   );
   mutation("DELETE", "/api/events/:id", 204, (r) => {
-    const e = store.require<C.EventRecord>("events", id(r));
-    if (!e.archivedAt) throw new StoreError(409, "Archive before deletion");
-    store.delete("events", id(r));
+    store.deleteArchivedEvent(id(r));
   });
   mutation("PATCH", "/api/events/:id/layout", 204, (r) =>
     store.updateLayout(id(r), r.body),

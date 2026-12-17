@@ -70,6 +70,9 @@ const DESTRUCTIVE_ROUTE_TEMPLATES = new Set([
   "PUT /api/webdav/config",
   "DELETE /api/webdav/backups/:name",
   "DELETE /api/events/:id",
+  "DELETE /api/tasks/:id",
+  "DELETE /api/comments/:id",
+  "DELETE /api/task-comments/:id",
 ]);
 
 const normalizePathname = (pathname: string): string => {

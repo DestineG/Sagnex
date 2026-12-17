@@ -5,7 +5,7 @@ import {
   readdirSync,
   readFileSync,
   writeFileSync,
-  unlinkSync,
+  rmSync,
 } from "node:fs";
 import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -22,13 +22,14 @@ export class BackupScheduler {
   };
   constructor(
     private context: DatabaseContext,
-    private directory: string,
+    private directory: string | null,
     private webdav: WebDavService,
     enabled = process.env.SAGNEX_AUTO_BACKUP_ENABLED !== "false",
     hours = Number(process.env.SAGNEX_AUTO_BACKUP_INTERVAL_HOURS ?? 24),
   ) {
     if (!Number.isFinite(hours) || hours <= 0)
       throw new Error("Invalid backup interval");
+    if (directory === null) return;
     mkdirSync(directory, { recursive: true });
     try {
       this.state = JSON.parse(
@@ -52,9 +53,11 @@ export class BackupScheduler {
   status() {
     return {
       ...this.state,
-      localFileCount: readdirSync(this.directory).filter((f) =>
-        f.endsWith(".sqlite"),
-      ).length,
+      localFileCount:
+        this.directory === null
+          ? 0
+          : readdirSync(this.directory).filter((f) => f.endsWith(".sqlite"))
+              .length,
     };
   }
   run() {
@@ -65,6 +68,7 @@ export class BackupScheduler {
     return this.pending;
   }
   private async perform() {
+    if (this.directory === null) return this.status();
     const at = new Date().toISOString(),
       id = randomUUID(),
       file = join(this.directory, id + ".sqlite");
@@ -81,7 +85,7 @@ export class BackupScheduler {
       .filter((f) => /^[0-9a-f-]+\.json$/.test(f))
       .map(
         (f) =>
-          JSON.parse(readFileSync(join(this.directory, f), "utf8")) as {
+          JSON.parse(readFileSync(join(this.directory!, f), "utf8")) as {
             id: string;
             createdAt: string;
           },
@@ -89,8 +93,8 @@ export class BackupScheduler {
     const plan = planGfsRetention(snapshots, at);
     for (const r of plan.remove) {
       if (!/^[0-9a-f-]+$/.test(r.id)) throw new Error("Invalid snapshot name");
-      unlinkSync(join(this.directory, r.id + ".sqlite"));
-      unlinkSync(join(this.directory, r.id + ".json"));
+      rmSync(join(this.directory, r.id + ".sqlite"), { force: true });
+      rmSync(join(this.directory, r.id + ".json"), { force: true });
     }
     this.state.lastLocalBackupAt = at;
     if (this.webdav.getConfig()?.passwordSet) {

@@ -29,6 +29,13 @@ startup. Configure `SAGNEX_AUTO_BACKUP_ENABLED=false` to disable the timer or
 available. Backups and SHA-256 metadata live under `backups/auto` beside the
 database (or under the configured backup directory). GFS retention is delegated
 to core. Timers are unreferenced and closed through Fastify's `onClose` hook.
+For `:memory:` databases without an explicit backup directory, no directory or
+timer is created and manual runs return the unchanged empty backup status.
+
+Timeline queries default to all history; review queries default to seven days.
+Both return the latest records first and use opaque timestamp/ID/type cursors
+that preserve the original time window between pages. Review governance lists
+cover all unarchived projects independently of that window.
 
 WebDAV uses the existing persisted endpoint settings and application password
 provided during the current session. Set `SAGNEX_WEBDAV_PASSWORD` in the server

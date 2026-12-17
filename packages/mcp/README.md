@@ -18,8 +18,13 @@ Schemas are discoverable through MCP `tools/list`. Mutation DTOs are under
 `input`; `sagnex_mutate_task` has a `mutation` discriminated by `action`.
 References accept UUID, eight-character prefix or a unique title substring.
 Comments accept `{target: {type: 'task', taskId}, content, kind}` or an event
-target. All writes accept a top-level `idempotencyKey`; callers should reuse a
-stable action ID when retrying. Write responses preserve the server payload and
+target. Every persistent write requires an explicit top-level `idempotencyKey`
+(trimmed, nonempty, at most 255 characters). Missing, empty or whitespace-only
+keys are rejected before any SDK call. Callers must reuse a stable action ID
+when retrying; the server never generates a random key. Only
+`sagnex_move_tasks_preview` and `sagnex_plan_event` with `input.dryRun: true`
+may omit the key; a supplied key must still be valid. Plan application, including
+omitted or false `dryRun`, requires the key. Write responses preserve the server payload and
 include `id`, `revision`, and `operationKey` (nullable where the operation has no
 single versioned entity). Batch comment and move receipts retain server keys.
 

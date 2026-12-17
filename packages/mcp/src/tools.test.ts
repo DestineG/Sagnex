@@ -33,6 +33,36 @@ const cases: [ToolName, Record<string, unknown>, string][] = [
   ['sagnex_set_relation', { sourceEventId: e, relation: { kind: 'contributes_to', targetTaskId: t } }, 'setRelation']
 ];
 describe('all fifteen tools', () => {
+  const persistentWrites = cases.slice(5).filter(([name]) => name !== 'sagnex_move_tasks_preview');
+  it.each(persistentWrites)('%s rejects missing, empty and whitespace keys before IO', async (name, args) => {
+    for (const supplied of [{}, { idempotencyKey: '' }, { idempotencyKey: ' \t\n ' }]) {
+      const { client, mock } = fixture();
+      expect(await executeTool(client, name, { ...args, ...supplied })).toMatchObject({ isError: true, structuredContent: { error: { code: 'VALIDATION_ERROR' } } });
+      expect(Object.values(mock).every(m => m.mock.calls.length === 0)).toBe(true);
+    }
+  });
+  it.each(persistentWrites)('%s forwards the trimmed caller key without generating one', async (name, args, method) => {
+    const { client, mock } = fixture();
+    expect(await executeTool(client, name, { ...args, idempotencyKey: `  ${key}  ` })).not.toHaveProperty('isError');
+    expect(mock[method]!.mock.calls[0]!.at(-1)).toMatchObject({ idempotencyKey: key });
+  });
+  it('requires a key for explicitly applied plans and exempts only true dry-run plans', async () => {
+    const { client, mock } = fixture();
+    expect(await executeTool(client, 'sagnex_plan_event', { input: { title: 'Apply', dryRun: false } })).toMatchObject({ isError: true });
+    expect(mock.planEvent).not.toHaveBeenCalled();
+    expect(await executeTool(client, 'sagnex_plan_event', { input: { title: 'Preview', dryRun: true } })).not.toHaveProperty('isError');
+    expect(mock.planEvent!.mock.calls[0]![0].dryRun).toBe(true);
+    expect(mock.planEvent!.mock.calls[0]![1].idempotencyKey).toBeUndefined();
+    for (const idempotencyKey of ['', ' \t ']) expect(await executeTool(client, 'sagnex_plan_event', { input: { title: 'Preview', dryRun: true }, idempotencyKey })).toMatchObject({ isError: true });
+    expect(mock.planEvent).toHaveBeenCalledOnce();
+  });
+  it('allows move preview without a key but rejects supplied blank keys', async () => {
+    const { client, mock } = fixture(); const args = cases.find(([name]) => name === 'sagnex_move_tasks_preview')![1];
+    expect(await executeTool(client, 'sagnex_move_tasks_preview', args)).not.toHaveProperty('isError');
+    expect(mock.movePreview!.mock.calls[0]![1].idempotencyKey).toBeUndefined();
+    for (const idempotencyKey of ['', ' \t ']) expect(await executeTool(client, 'sagnex_move_tasks_preview', { ...args, idempotencyKey })).toMatchObject({ isError: true });
+    expect(mock.movePreview).toHaveBeenCalledOnce();
+  });
   it.each(cases)('%s validates, executes and passes write keys', async (name, args, method) => {
     const { client, mock } = fixture(); const write = cases.findIndex(c => c[0] === name) >= 5;
     const result = await executeTool(client, name, { ...args, ...(write ? { idempotencyKey: key } : {}) });
@@ -41,7 +71,7 @@ describe('all fifteen tools', () => {
     if (write) { expect(mock[method]!.mock.calls[0]!.at(-1)).toMatchObject({ idempotencyKey: key }); expect(result.structuredContent).toMatchObject({ operationKey: key }); }
   });
   it.each(cases)('%s rejects unknown parameters before IO', async (name, args) => {
-    const { client, mock } = fixture(); const result = await executeTool(client, name, { ...args, forceEverything: true });
+    const { client, mock } = fixture(); const result = await executeTool(client, name, { ...args, ...(cases.findIndex(c => c[0] === name) >= 5 ? { idempotencyKey: key } : {}), forceEverything: true });
     expect(result).toMatchObject({ isError: true, structuredContent: { error: { code: 'VALIDATION_ERROR' } } });
     expect(Object.values(mock).every(m => m.mock.calls.length === 0)).toBe(true);
   });
@@ -64,12 +94,12 @@ describe('all fifteen tools', () => {
   it('requires explicit all-scope focus removal', async () => {
     const { client, mock } = fixture(); await executeTool(client, 'sagnex_set_focus', { target: { type: 'event', eventId: e }, focused: false, scope: 'all', idempotencyKey: key });
     expect(mock.removeFocus!.mock.calls[0]![0]).toEqual({ eventId: e, scope: 'all' });
-    expect((await executeTool(client, 'sagnex_set_focus', { target: { type: 'task', taskId: t }, scope: 'all' }))).toMatchObject({ isError: true });
+    expect((await executeTool(client, 'sagnex_set_focus', { target: { type: 'task', taskId: t }, scope: 'all', idempotencyKey: key }))).toMatchObject({ isError: true });
   });
   it('rejects missing or non-collection Inbox instead of creating one', async () => {
     const { client, mock } = fixture(); mock.getWorkspace!.mockResolvedValue({ inboxEventId: null });
-    expect(await executeTool(client, 'sagnex_capture_inbox', { title: 'Capture' })).toMatchObject({ isError: true }); expect(mock.createTask).not.toHaveBeenCalled();
-    mock.getEvent!.mockResolvedValue({ ...graph, kind: 'project' }); expect(await executeTool(client, 'sagnex_capture_inbox', { title: 'Capture', eventId: e })).toMatchObject({ isError: true });
+    expect(await executeTool(client, 'sagnex_capture_inbox', { title: 'Capture', idempotencyKey: key })).toMatchObject({ isError: true }); expect(mock.createTask).not.toHaveBeenCalled();
+    mock.getEvent!.mockResolvedValue({ ...graph, kind: 'project' }); expect(await executeTool(client, 'sagnex_capture_inbox', { title: 'Capture', eventId: e, idempotencyKey: key })).toMatchObject({ isError: true });
   });
   it.each([
     [{ action: 'add', eventId: e, input: { title: 'Added' } }, 'createTask'],
@@ -84,7 +114,7 @@ describe('all fifteen tools', () => {
     expect(mock[method]).toHaveBeenCalledOnce(); expect(mock[method]!.mock.calls[0]!.at(-1)).toMatchObject({ idempotencyKey: key });
   });
   it('resolves short IDs and title substrings and refuses ambiguous results', async () => {
-    const { client, mock } = fixture(); await executeTool(client, 'sagnex_update_event', { eventId: '11111111', input: { title: 'New' } }); expect(mock.updateEvent!.mock.calls[0]![0]).toBe(e);
+    const { client, mock } = fixture(); await executeTool(client, 'sagnex_update_event', { eventId: '11111111', input: { title: 'New' }, idempotencyKey: key }); expect(mock.updateEvent!.mock.calls[0]![0]).toBe(e);
     await executeTool(client, 'sagnex_get_task', { taskId: 'Task' }); expect(mock.getTask).toHaveBeenCalledWith(t);
     mock.listEvents!.mockResolvedValue({ events: [graph, { ...graph, id: other, title: 'Inbox two' }], cursor: null });
     const result = await executeTool(client, 'sagnex_query_events', { eventId: 'Inbox' }); expect(result).toMatchObject({ isError: true, structuredContent: { error: { code: 'AMBIGUOUS', details: { candidates: expect.any(Array) } } } });
@@ -95,9 +125,9 @@ describe('all fifteen tools', () => {
   });
   it('rejects destructive mutations, invalid boundaries and follows-to-task', async () => {
     const { client, mock } = fixture();
-    for (const action of ['delete', 'delete_task', 'delete_event', 'import_backup', 'webdav_restore']) expect(await executeTool(client, 'sagnex_mutate_task', { mutation: { action, taskId: t } })).toMatchObject({ isError: true });
-    expect(await executeTool(client, 'sagnex_set_relation', { sourceEventId: e, relation: { kind: 'follows', targetTaskId: t } })).toMatchObject({ isError: true });
-    expect(await executeTool(client, 'sagnex_move_tasks_apply', { ...cases[13]![1], retireDependencyIds: [dep] })).toMatchObject({ isError: true }); expect(mock.moveApply).not.toHaveBeenCalled();
+    for (const action of ['delete', 'delete_task', 'delete_event', 'import_backup', 'webdav_restore']) expect(await executeTool(client, 'sagnex_mutate_task', { mutation: { action, taskId: t }, idempotencyKey: key })).toMatchObject({ isError: true });
+    expect(await executeTool(client, 'sagnex_set_relation', { sourceEventId: e, relation: { kind: 'follows', targetTaskId: t }, idempotencyKey: key })).toMatchObject({ isError: true });
+    expect(await executeTool(client, 'sagnex_move_tasks_apply', { ...cases[13]![1], retireDependencyIds: [dep], idempotencyKey: key })).toMatchObject({ isError: true }); expect(mock.moveApply).not.toHaveBeenCalled();
   });
   it('registers exactly the frozen public inventory over MCP and calls through transport', async () => {
     const { client } = fixture(); const server = createServer(client); const consumer = new Client({ name: 'test', version: '1' }); const [a, b] = InMemoryTransport.createLinkedPair();

@@ -1,0 +1,44 @@
+Node 24.22.0 / pnpm 11.9.0 on Windows. Initial native install caveat: README.md
+> corepack pnpm install
+Scope: all 6 workspace projects
+Already up to date
+Done in 266ms using pnpm v11.9.0
+exit=0
+> corepack pnpm --filter @sagnex/contracts build
+$ tsc -p tsconfig.json
+exit=0
+> corepack pnpm --filter @sagnex/core build
+$ tsc -p tsconfig.json
+exit=0
+> corepack pnpm --filter @sagnex/contracts typecheck
+$ tsc -p tsconfig.json --noEmit
+exit=0
+> corepack pnpm --filter @sagnex/core typecheck
+$ tsc -p tsconfig.json --noEmit
+exit=0
+> corepack pnpm --filter @sagnex/contracts test
+
+ RUN  v4.1.10 C:/Users/six/orca/workspaces/Sagnex/v10-phase1-contracts/packages/contracts
+
+
+ Test Files  1 passed (1)
+      Tests  10 passed (10)
+   Start at  18:41:14
+   Duration  358ms (transform 97ms, setup 0ms, import 212ms, tests 12ms, environment 0ms)
+
+$ vitest run
+exit=0
+> corepack pnpm --filter @sagnex/core test
+
+ RUN  v4.1.10 C:/Users/six/orca/workspaces/Sagnex/v10-phase1-contracts/packages/core
+
+
+ Test Files  7 passed (7)
+      Tests  50 passed (50)
+   Start at  18:41:15
+   Duration  418ms (transform 787ms, setup 0ms, import 1.78s, tests 41ms, environment 0ms)
+
+$ vitest run
+exit=0
+> corepack pnpm exec eslint packages/contracts packages/core
+exit=0

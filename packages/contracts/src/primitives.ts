@@ -1,0 +1,17 @@
+import { z } from 'zod';
+export const uuidSchema = z.string().uuid();
+export const revisionSchema = z.number().int().positive();
+export const taskStatusSchema = z.enum(['not_started', 'in_progress', 'paused', 'completed']);
+export const eventKindSchema = z.enum(['project', 'domain', 'practice', 'collection']);
+export const eventPrioritySchema = z.enum(['high', 'medium', 'low']);
+export const projectExecutionStatusSchema = z.enum(['planning', 'ready', 'in_progress', 'paused', 'stalled', 'completed']);
+export const eventActivityStateSchema = z.enum(['active', 'idle']);
+export const commentKindSchema = z.enum(['note', 'decision', 'milestone']);
+export const eventRelationKindSchema = z.enum(['follows', 'contributes_to']);
+export type TaskStatus = z.infer<typeof taskStatusSchema>;
+export type EventKind = z.infer<typeof eventKindSchema>;
+export type EventPriority = z.infer<typeof eventPrioritySchema>;
+export type ProjectExecutionStatus = z.infer<typeof projectExecutionStatusSchema>;
+export type EventActivityState = z.infer<typeof eventActivityStateSchema>;
+export type CommentKind = z.infer<typeof commentKindSchema>;
+export type EventRelationKind = z.infer<typeof eventRelationKindSchema>;

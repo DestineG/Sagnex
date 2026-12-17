@@ -5,45 +5,8 @@ import https from 'node:https';
 import net from 'node:net';
 import { CliError, type ResolvedProfile } from './config.js';
 
-export class ApiError extends Error {
-  public readonly authRequired: boolean;
-  public readonly destructiveBlocked: boolean;
-  public readonly readOnly: boolean;
-
-  constructor(
-    public readonly statusCode: number,
-    message: string,
-    public readonly details?: unknown,
-    public readonly body?: Record<string, unknown>
-  ) {
-    super(message);
-    this.name = 'ApiError';
-    this.authRequired = body?.authRequired === true;
-    this.destructiveBlocked = body?.destructiveBlocked === true;
-    this.readOnly = body?.readOnly === true;
-  }
-}
-
-export interface RequestOptions {
-  method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE' | 'HEAD';
-  body?: unknown;
-  query?: Record<string, string | boolean | undefined>;
-  timeoutMs?: number;
-}
-
-export interface RawHttpResponse {
-  statusCode: number;
-  headers: http.IncomingHttpHeaders;
-  text: string;
-  json: unknown;
-}
-
-export interface Transport {
-  request<T = unknown>(path: string, options?: RequestOptions): Promise<T>;
-  requestRaw(path: string, options?: RequestOptions): Promise<RawHttpResponse>;
-  close(): Promise<void>;
-}
-
+import { decodeResponse, type Transport, type RequestOptions, type RawHttpResponse } from './transport.js';
+export { SagnexApiError as ApiError } from './transport.js';
 export class HttpTransport implements Transport {
   private readonly ca: Buffer | undefined;
 
@@ -69,21 +32,7 @@ export class HttpTransport implements Transport {
 
   async request<T = unknown>(path: string, options: RequestOptions = {}): Promise<T> {
     const response = await this.requestRaw(path, options);
-    if (response.statusCode >= 200 && response.statusCode < 300) {
-      if (response.statusCode === 204 || response.text.length === 0) {
-        return undefined as T;
-      }
-      return response.json as T;
-    }
-    const bodyObj =
-      response.json && typeof response.json === 'object' && !Array.isArray(response.json)
-        ? (response.json as Record<string, unknown>)
-        : undefined;
-    const message =
-      typeof bodyObj?.message === 'string'
-        ? bodyObj.message
-        : `HTTP ${response.statusCode}`;
-    throw new ApiError(response.statusCode, message, bodyObj?.details, bodyObj);
+    return decodeResponse<T>(response);
   }
 
   async requestRaw(path: string, options: RequestOptions = {}): Promise<RawHttpResponse> {
@@ -99,7 +48,8 @@ export class HttpTransport implements Transport {
 
     const payload = options.body !== undefined ? JSON.stringify(options.body) : undefined;
     const headers: Record<string, string> = {
-      Accept: 'application/json'
+      Accept: 'application/json',
+      ...options.headers
     };
     if (this.options.token) {
       headers.Authorization = `Bearer ${this.options.token}`;
@@ -284,9 +234,10 @@ export class SshTunnel {
       });
     });
 
+    let cancelled = false;
     const waitReady = (async () => {
       const deadline = Date.now() + timeoutMs;
-      while (Date.now() < deadline) {
+      while (!cancelled && Date.now() < deadline) {
         if (exited) {
           throw new CliError(
             `SSH 隧道提前退出 (code=${exitCode ?? 'null'}): ${stderr.trim() || '请检查 ssh 配置与连通性'}`,
@@ -307,7 +258,8 @@ export class SshTunnel {
       );
     })();
 
-    return Promise.race([waitReady, spawnError]);
+    try { return await Promise.race([waitReady, spawnError]); }
+    catch (error) { cancelled = true; child.kill(); throw error; }
   }
 
   async close(): Promise<void> {
@@ -346,10 +298,10 @@ export async function createTransportForProfile(profile: ResolvedProfile): Promi
       throw new CliError('ssh-tunnel 模式缺少 sshHost', 2, 'CONFIG_MISSING_SSH_HOST');
     }
     const tunnel = await SshTunnel.open(profile.sshHost, profile.remoteUrl);
-    const inner = new HttpTransport(tunnel.localUrl, {
-      token: profile.token,
-      caCertPath: profile.caCertPath
-    });
+    let inner: HttpTransport;
+    try {
+      inner = new HttpTransport(tunnel.localUrl, { token: profile.token, caCertPath: profile.caCertPath });
+    } catch (error) { await tunnel.close(); throw error; }
     return {
       request: (path, options) => inner.request(path, options),
       requestRaw: (path, options) => inner.requestRaw(path, options),

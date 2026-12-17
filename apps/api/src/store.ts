@@ -180,9 +180,28 @@ export class SagnexStore {
     ])[0]!;
     return { ...t, positionX: layout.x, positionY: layout.y };
   }
+  assertEventWritable(id: string) {
+    if (this.require<C.EventRecord>("events", id).archivedAt)
+      throw new StoreError(
+        409,
+        "已归档事件不可修改，请先恢复",
+        undefined,
+        "ARCHIVED_ENTITY",
+      );
+  }
+  assertTaskWritable(task: C.Task) {
+    this.assertEventWritable(task.eventId);
+    if (task.archivedAt)
+      throw new StoreError(
+        409,
+        "已归档任务不可修改，请先恢复",
+        undefined,
+        "ARCHIVED_ENTITY",
+      );
+  }
   summary(id: string, preview = false): C.EventSummary {
     const e = this.require<C.EventRecord>("events", id),
-      tasks = this.tasks(id),
+      tasks = this.tasks(id).filter((t) => !t.archivedAt),
       items = this.all<C.FocusItem>(
         "focus_items",
         "event_id=? OR task_id IN (SELECT id FROM tasks WHERE event_id=?)",
@@ -199,7 +218,7 @@ export class SagnexStore {
       isFocused: items.length > 0,
       isEventFocused: items.some((i) => i.eventId === id),
       focusedTaskIds: items.flatMap((i) => (i.taskId ? [i.taskId] : [])),
-      previewTasks: preview ? tasks.slice(0, 20) : [],
+      previewTasks: preview ? tasks : [],
       previewDependencies: preview
         ? this.all<C.Dependency>(
             "dependencies",
@@ -207,22 +226,40 @@ export class SagnexStore {
             [id, id],
           ).filter(
             (d) =>
-              tasks.slice(0, 20).some((t) => t.id === d.sourceTaskId) &&
-              tasks.slice(0, 20).some((t) => t.id === d.targetTaskId),
+              tasks.some((t) => t.id === d.sourceTaskId) &&
+              tasks.some((t) => t.id === d.targetTaskId),
           )
         : [],
       previewFocusTaskId: preview
-        ? (items.find((i) => i.taskId)?.taskId ?? null)
+        ? (items.find((i) => i.taskId && tasks.some((t) => t.id === i.taskId))
+            ?.taskId ??
+          [...tasks]
+            .filter((t) => t.status === "in_progress" || t.status === "paused")
+            .sort(
+              (a, b) =>
+                (a.status === "in_progress" ? 0 : 1) -
+                  (b.status === "in_progress" ? 0 : 1) ||
+                b.statusChangedAt.localeCompare(a.statusChangedAt) ||
+                b.id.localeCompare(a.id),
+            )[0]?.id ??
+          null)
         : null,
       previewLatestComments: preview
-        ? this.commentsFor("event", id).slice(-3)
+        ? [
+            ...this.commentsFor("event", id).slice(0, 3),
+            ...tasks.flatMap((t) => this.commentsFor("task", t.id).slice(0, 3)),
+          ].sort(
+            (a, b) =>
+              b.createdAt.localeCompare(a.createdAt) ||
+              b.id.localeCompare(a.id),
+          )
         : [],
     };
   }
   getEvent(id: string): C.EventGraph {
     const tasks = this.tasks(id);
     return {
-      ...this.summary(id),
+      ...this.summary(id, true),
       tasks,
       dependencies: this.all<C.Dependency>(
         "dependencies",
@@ -249,8 +286,8 @@ export class SagnexStore {
     if (q.archived !== undefined)
       clauses.push(`archived_at IS ${q.archived ? "NOT " : ""}NULL`);
     if (q.search) {
-      clauses.push("(title LIKE ? OR description LIKE ?)");
-      args.push("%" + q.search + "%", "%" + q.search + "%");
+      clauses.push("(title LIKE ? OR description LIKE ? OR summary LIKE ?)");
+      args.push(...Array(3).fill("%" + q.search + "%"));
     }
     if (q.labelId) {
       clauses.push(
@@ -307,6 +344,7 @@ export class SagnexStore {
   updateEvent(id: string, input: C.UpdateEventInput) {
     const p = C.updateEventInputSchema.parse(input),
       e = this.require<C.EventRecord>("events", id);
+    if (p.archived !== false) this.assertEventWritable(id);
     this.cas(e, p.expectedRevision);
     const { expectedRevision: _, labelIds, archived, ...values } = p;
     void _;
@@ -358,6 +396,7 @@ export class SagnexStore {
   updateTask(id: string, input: C.UpdateTaskInput) {
     const p = C.updateTaskInputSchema.parse(input),
       t = this.task(id);
+    this.assertTaskWritable(t);
     this.cas(t, p.expectedRevision);
     const { expectedRevision: _, ...values } = p;
     void _;
@@ -372,6 +411,7 @@ export class SagnexStore {
   archiveTask(id: string, input: C.ArchiveTaskInput) {
     const p = C.archiveTaskInputSchema.parse(input),
       t = this.task(id);
+    if (p.archived) this.assertEventWritable(t.eventId);
     this.cas(t, p.expectedRevision);
     if (p.archived) {
       for (const d of this.all<C.Dependency>(
@@ -393,6 +433,7 @@ export class SagnexStore {
   transitionTask(id: string, input: C.TransitionTaskInput) {
     const p = C.transitionTaskInputSchema.parse(input),
       t = this.task(id);
+    this.assertTaskWritable(t);
     this.cas(t, p.expectedRevision);
     const deps = this.all<C.Dependency>("dependencies"),
       tasks = this.tasks();
@@ -448,6 +489,7 @@ export class SagnexStore {
     };
   }
   updateLayout(eventId: string, input: C.UpdateLayoutInput) {
+    this.assertEventWritable(eventId);
     for (const l of C.updateLayoutInputSchema.parse(input).positions) {
       if (this.task(l.taskId).eventId !== eventId)
         throw new StoreError(400, "Task outside event");
@@ -458,6 +500,7 @@ export class SagnexStore {
   }
   createDependency(eventId: string, input: C.CreateDependencyInput) {
     const p = C.createDependencyInputSchema.parse(input);
+    this.assertEventWritable(eventId);
     this.cas(this.require("events", eventId), p.expectedRevision);
     const a = this.task(p.sourceTaskId),
       b = this.task(p.targetTaskId);
@@ -496,6 +539,8 @@ export class SagnexStore {
     const p = C.retireDependencyInputSchema.parse(input),
       d = this.require<C.Dependency>("dependencies", id),
       t = this.task(d.sourceTaskId);
+    this.assertEventWritable(t.eventId);
+    this.assertEventWritable(this.task(d.targetTaskId).eventId);
     this.cas(this.require("events", t.eventId), p.expectedRevision);
     if (!d.retiredAt) {
       this.update("dependencies", id, {
@@ -521,13 +566,14 @@ export class SagnexStore {
     this.require(type === "event" ? "events" : "tasks", id);
     return this.all<C.Comment>("comments", `${type}_id=?`, [id]).sort(
       (a, b) =>
-        a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+        b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id),
     );
   }
   createComment(input: C.CreateCommentInput) {
     const p = C.createCommentInputSchema.parse(input);
     const eventIdAtRecord = p.taskId ? this.task(p.taskId).eventId : null;
-    if (p.eventId) this.require("events", p.eventId);
+    if (p.eventId) this.assertEventWritable(p.eventId);
+    if (p.taskId) this.assertTaskWritable(this.task(p.taskId));
     return this.insert("comments", {
       id: randomUUID(),
       eventId: p.eventId ?? null,
@@ -540,7 +586,11 @@ export class SagnexStore {
   }
   getTaskHistory(id: string) {
     this.task(id);
-    return this.all<C.StateChange>("task_state_changes", "task_id=?", [id]);
+    return this.all<C.StateChange>(
+      "task_state_changes",
+      "task_id=? ORDER BY changed_at DESC, id DESC",
+      [id],
+    );
   }
   getTask(id: string): C.TaskDetail {
     const task = this.task(id);
@@ -559,7 +609,7 @@ export class SagnexStore {
       groups = collectFocusWorkspace(events, tasks, items),
       deps = this.all<C.Dependency>("dependencies");
     const enrich = (group: (typeof groups.groups)[number]) => ({
-      event: this.summary(group.event.id),
+      event: this.summary(group.event.id, true),
       tasks: group.tasks,
       focusItems: group.focusItems,
       latestComments: this.all<C.Comment>(
@@ -574,6 +624,7 @@ export class SagnexStore {
           taskId: t.id,
           prerequisites: tasks.filter(
             (p) =>
+              !p.archivedAt &&
               p.status !== "completed" &&
               deps.some(
                 (d) =>
@@ -588,7 +639,12 @@ export class SagnexStore {
     const summaries = events
       .filter((e) => !e.archivedAt)
       .map((e) => this.summary(e.id));
-    const inbox = events.find((e) => e.title === "Inbox" && !e.archivedAt);
+    const inbox = events.find(
+      (e) =>
+        e.kind === "collection" &&
+        /^inbox(?:\b|\s|（|\(|$)/i.test(e.title.trim()) &&
+        !e.archivedAt,
+    );
     return {
       projects: groups.projects.map(enrich),
       domainsAndCollections: groups.domainsAndCollections.map(enrich),
@@ -882,17 +938,33 @@ export class SagnexStore {
         title: p.title,
         labelIds: source.labels.map((l) => l.id),
       });
-    if (p.mode === "deep") {
-      const ids = new Map<string, string>();
-      for (const t of source.tasks)
-        ids.set(t.id, this.createTask(event.id, t).id);
-      for (const d of source.dependencies)
-        if (!d.retiredAt && ids.has(d.sourceTaskId) && ids.has(d.targetTaskId))
-          this.createDependency(event.id, {
-            sourceTaskId: ids.get(d.sourceTaskId)!,
-            targetTaskId: ids.get(d.targetTaskId)!,
+    const ids = new Map<string, string>();
+    for (const t of source.tasks.filter((t) => !t.archivedAt)) {
+      const copy = this.createTask(event.id, t);
+      ids.set(t.id, copy.id);
+      if (p.mode === "deep") {
+        this.update("tasks", copy.id, {
+          status: t.status,
+          statusChangedAt: t.statusChangedAt,
+        });
+        for (const c of this.commentsFor("task", t.id))
+          this.insert("comments", {
+            ...c,
+            id: randomUUID(),
+            taskId: copy.id,
+            eventIdAtRecord: event.id,
           });
+      }
     }
+    for (const d of source.dependencies)
+      if (!d.retiredAt && ids.has(d.sourceTaskId) && ids.has(d.targetTaskId))
+        this.createDependency(event.id, {
+          sourceTaskId: ids.get(d.sourceTaskId)!,
+          targetTaskId: ids.get(d.targetTaskId)!,
+        });
+    if (p.mode === "deep")
+      for (const c of source.eventComments)
+        this.insert("comments", { ...c, id: randomUUID(), eventId: event.id });
     return this.getEvent(event.id);
   }
   exportEvent(id: string): C.EventShareBundle {
@@ -959,6 +1031,69 @@ export class SagnexStore {
   delete(table: string, id: string) {
     this.require(table, id);
     this.context.raw.prepare(`DELETE FROM ${table} WHERE id=?`).run(id);
+  }
+  deleteArchivedEvent(id: string) {
+    return this.context.raw.transaction(() => {
+      const event = this.require<C.EventRecord>("events", id);
+      if (!event.archivedAt)
+        throw new StoreError(
+          409,
+          "请先归档事件再永久删除",
+          undefined,
+          "CONFLICT",
+        );
+      const owned = "SELECT id FROM tasks WHERE event_id=?";
+      const externalMoves = this.all(
+        "task_moves",
+        `(from_event_id=? OR to_event_id=?) AND task_id NOT IN (${owned})`,
+        [id, id, id],
+      );
+      const incoming = this.all(
+        "event_relations",
+        `source_event_id<>? AND source_event_id IN (SELECT id FROM events WHERE archived_at IS NULL) AND (target_event_id=? OR target_task_id IN (${owned}))`,
+        [id, id, id],
+      );
+      const externalHistory = ["comments", "task_state_changes"].some((table) =>
+        this.all(
+          table,
+          `event_id_at_record=? AND (task_id IS NULL OR task_id NOT IN (${owned}))`,
+          [id, id],
+        ).some((row) => table !== "comments" || row.eventId !== id),
+      );
+      if (externalMoves.length || incoming.length || externalHistory)
+        throw new StoreError(
+          409,
+          "其他事件的关系、任务迁移或历史记录仍引用此事件，无法永久删除；请保留归档状态",
+          {
+            externalMoveCount: externalMoves.length,
+            externalRelationCount: incoming.length,
+            externalHistory,
+          },
+          "CONFLICT",
+        );
+      const remove = (table: string, where: string, args: unknown[]) =>
+        this.context.raw
+          .prepare(`DELETE FROM ${table} WHERE ${where}`)
+          .run(...args);
+      remove("focus_items", `event_id=? OR task_id IN (${owned})`, [id, id]);
+      remove(
+        "event_relations",
+        `source_event_id=? OR target_event_id=? OR target_task_id IN (${owned})`,
+        [id, id, id],
+      );
+      remove("comments", `event_id=? OR task_id IN (${owned})`, [id, id]);
+      remove("task_moves", `task_id IN (${owned})`, [id]);
+      remove("task_state_changes", `task_id IN (${owned})`, [id]);
+      remove(
+        "dependencies",
+        `source_task_id IN (${owned}) OR target_task_id IN (${owned})`,
+        [id, id],
+      );
+      remove("task_layouts", `task_id IN (${owned})`, [id]);
+      remove("tasks", "event_id=?", [id]);
+      remove("event_labels", "event_id=?", [id]);
+      remove("events", "id=?", [id]);
+    })();
   }
   exportBackup(): C.BackupEnvelope {
     const result: any = { schemaVersion: 4, exportedAt: now() };

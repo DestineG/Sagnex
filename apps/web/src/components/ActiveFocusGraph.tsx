@@ -1,4 +1,4 @@
-import type { Dependency, PreviewLatestComment, Task, TaskStatus } from '@sagnex/contracts';
+import type { Comment, Dependency, Task, TaskStatus } from '@sagnex/contracts';
 import { ChevronLeft, ChevronRight, MessageCirclePlus, X } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
@@ -46,11 +46,14 @@ const graphToneColors: Record<GraphTone, { canvas: string; dot: string }> = {
   paused: { canvas: '#ede9e0', dot: '#d5cfc2' }
 };
 
+export type GraphPreviewComment = Pick<Comment, 'taskId' | 'content' | 'createdAt'> & { id?: string; kind?: Comment['kind'] };
+
 interface ActiveFocusGraphProps {
   tasks: Task[];
   dependencies: Dependency[];
   focusTaskId: string | null;
-  latestComments?: PreviewLatestComment[];
+  focusedTaskIds?: string[];
+  latestComments?: GraphPreviewComment[];
   tone?: GraphTone;
   onTaskClick?: (taskId: string) => void;
   onAddComment?: (taskId: string) => void;
@@ -136,7 +139,7 @@ interface ActiveGraphLayerProps {
   tasks: Task[];
   dependencies: Dependency[];
   markerId: string;
-  latestComments: PreviewLatestComment[];
+  latestComments: GraphPreviewComment[];
   onTaskClick?: (taskId: string) => void;
   onCommentMarkerEnter?: (marker: SVGGElement, taskId: string) => void;
   onCommentMarkerLeave?: () => void;
@@ -146,8 +149,8 @@ interface ActiveGraphLayerProps {
 
 function ActiveGraphLayer({ className, focus, tasks, dependencies, markerId, latestComments, onTaskClick, onCommentMarkerEnter, onCommentMarkerLeave, onCommentMarkerClick, onAnimationEnd }: ActiveGraphLayerProps) {
   const taskMap = new Map(tasks.map((task) => [task.id, task]));
-  const incomingDependencies = dependencies.filter((edge) => edge.targetTaskId === focus.id && taskMap.has(edge.sourceTaskId));
-  const outgoingDependencies = dependencies.filter((edge) => edge.sourceTaskId === focus.id && taskMap.has(edge.targetTaskId));
+  const incomingDependencies = dependencies.filter((edge) => edge.retiredAt == null && edge.targetTaskId === focus.id && taskMap.has(edge.sourceTaskId));
+  const outgoingDependencies = dependencies.filter((edge) => edge.retiredAt == null && edge.sourceTaskId === focus.id && taskMap.has(edge.targetTaskId));
   const incoming = layoutSide(incomingDependencies.map((edge) => taskMap.get(edge.sourceTaskId)!), SIDE_MARGIN, FOCUS_X - SIDE_GAP, true);
   const outgoing = layoutSide(outgoingDependencies.map((edge) => taskMap.get(edge.targetTaskId)!), FOCUS_X + FOCUS_WIDTH + SIDE_GAP, VIEW_WIDTH - SIDE_MARGIN, false);
   const incomingById = new Map(incoming.map((node) => [node.task.id, node]));
@@ -247,17 +250,31 @@ function ActiveGraphLayer({ className, focus, tasks, dependencies, markerId, lat
   </g>;
 }
 
-export function ActiveFocusGraph({ tasks, dependencies, focusTaskId, latestComments = [], tone = 'default', onTaskClick, onAddComment, onCanvasClick }: ActiveFocusGraphProps) {
+const CAROUSEL_STATUS_WEIGHT: Record<TaskStatus, number> = {
+  in_progress: 0,
+  paused: 1,
+  not_started: 2,
+  completed: 3
+};
+
+export function ActiveFocusGraph({ tasks, dependencies, focusTaskId, focusedTaskIds = [], latestComments = [], tone = 'default', onTaskClick, onAddComment, onCanvasClick }: ActiveFocusGraphProps) {
   const tonePalette = graphToneColors[tone];
   const instanceId = useId().replaceAll(':', '');
   const markerId = `${instanceId}-active-arrow`;
   const gridId = `${instanceId}-active-grid`;
-  const activeTasks = useMemo(() => tasks
-    .filter((task) => task.status === 'in_progress' || task.status === 'paused')
-    .sort((a, b) => {
-      if (a.status !== b.status) return a.status === 'in_progress' ? -1 : 1;
+  const liveTasks = useMemo(() => tasks.filter((task) => task.archivedAt == null), [tasks]);
+  const liveDependencies = useMemo(() => dependencies.filter((edge) => edge.retiredAt == null), [dependencies]);
+  const carouselTasks = useMemo(() => {
+    const focusedSet = new Set(focusedTaskIds);
+    const explicitlyFocused = liveTasks.filter((task) => focusedSet.has(task.id));
+    const base = explicitlyFocused.length > 0
+      ? explicitlyFocused
+      : liveTasks.filter((task) => task.status === 'in_progress' || task.status === 'paused');
+    return [...base].sort((a, b) => {
+      if (a.status !== b.status) return CAROUSEL_STATUS_WEIGHT[a.status] - CAROUSEL_STATUS_WEIGHT[b.status];
       return b.statusChangedAt.localeCompare(a.statusChangedAt) || b.updatedAt.localeCompare(a.updatedAt);
-    }), [tasks]);
+    });
+  }, [focusedTaskIds, liveTasks]);
   const [currentFocusId, setCurrentFocusId] = useState(focusTaskId);
   const [outgoingFocusId, setOutgoingFocusId] = useState<string | null>(null);
   const [transitionDirection, setTransitionDirection] = useState<TransitionDirection>('next');
@@ -265,10 +282,13 @@ export function ActiveFocusGraph({ tasks, dependencies, focusTaskId, latestComme
   const graphRef = useRef<HTMLDivElement>(null);
   const popupRef = useRef<HTMLElement>(null);
   const popupCloseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [commentPopup, setCommentPopup] = useState<{ taskId: string; comments: PreviewLatestComment[]; left: number; top: number; width: number; placement: 'right' | 'sheet'; pinned: boolean } | null>(null);
+  const [commentPopup, setCommentPopup] = useState<{ taskId: string; comments: GraphPreviewComment[]; left: number; top: number; width: number; placement: 'right' | 'sheet'; pinned: boolean } | null>(null);
   const commentsByTask = useMemo(() => {
-    const map = new Map<string, PreviewLatestComment[]>();
-    for (const comment of latestComments) map.set(comment.taskId, [...(map.get(comment.taskId) ?? []), comment]);
+    const map = new Map<string, GraphPreviewComment[]>();
+    for (const comment of latestComments) {
+      if (!comment.taskId) continue;
+      map.set(comment.taskId, [...(map.get(comment.taskId) ?? []), comment]);
+    }
     return map;
   }, [latestComments]);
   useEffect(() => () => {
@@ -291,15 +311,17 @@ export function ActiveFocusGraph({ tasks, dependencies, focusTaskId, latestComme
       document.removeEventListener('keydown', closeOnEscape);
     };
   }, [commentPopup?.pinned]);
-  const selectedFocusId = activeTasks.some((task) => task.id === currentFocusId)
+  const selectedFocusId = carouselTasks.some((task) => task.id === currentFocusId)
     ? currentFocusId
-    : activeTasks.some((task) => task.id === focusTaskId) ? focusTaskId : activeTasks[0]?.id ?? focusTaskId;
-  const focus = tasks.find((task) => task.id === selectedFocusId);
+    : carouselTasks.some((task) => task.id === focusTaskId)
+      ? focusTaskId
+      : carouselTasks[0]?.id ?? focusTaskId ?? liveTasks[0]?.id ?? null;
+  const focus = liveTasks.find((task) => task.id === selectedFocusId);
   if (!focus) return <div className={`mini-graph empty-mini tone-${tone}`}>尚未添加任务</div>;
-  const outgoingFocus = outgoingFocusId ? tasks.find((task) => task.id === outgoingFocusId) : undefined;
+  const outgoingFocus = outgoingFocusId ? liveTasks.find((task) => task.id === outgoingFocusId) : undefined;
   const isTransitioning = outgoingFocusId !== null;
-  const currentIndex = Math.max(0, activeTasks.findIndex((task) => task.id === focus.id));
-  const showCarousel = activeTasks.length > 1;
+  const currentIndex = Math.max(0, carouselTasks.findIndex((task) => task.id === focus.id));
+  const showCarousel = carouselTasks.length > 1;
   const finishTransition = () => {
     if (transitionTimer.current) clearTimeout(transitionTimer.current);
     transitionTimer.current = null;
@@ -319,14 +341,14 @@ export function ActiveFocusGraph({ tasks, dependencies, focusTaskId, latestComme
   const changeFocus = (event: MouseEvent<HTMLButtonElement>, offset: number) => {
     event.preventDefault();
     event.stopPropagation();
-    const nextIndex = (currentIndex + offset + activeTasks.length) % activeTasks.length;
-    const nextTask = activeTasks[nextIndex];
+    const nextIndex = (currentIndex + offset + carouselTasks.length) % carouselTasks.length;
+    const nextTask = carouselTasks[nextIndex];
     if (nextTask) beginTransition(nextTask, offset > 0 ? 'next' : 'previous');
   };
   const selectFocus = (event: MouseEvent<HTMLButtonElement>, index: number) => {
     event.preventDefault();
     event.stopPropagation();
-    const selectedTask = activeTasks[index];
+    const selectedTask = carouselTasks[index];
     if (selectedTask) beginTransition(selectedTask, index > currentIndex ? 'next' : 'previous');
   };
   const clearPopupClose = () => {
@@ -360,9 +382,9 @@ export function ActiveFocusGraph({ tasks, dependencies, focusTaskId, latestComme
     setCommentPopup(null);
     (onAddComment ?? onTaskClick)?.(taskId);
   };
-  const markerStart = activeTasks.length <= 7 ? 0 : Math.min(Math.max(currentIndex - 2, 0), activeTasks.length - 5);
-  const markerIndices = activeTasks.length <= 7
-    ? activeTasks.map((_, index) => index)
+  const markerStart = carouselTasks.length <= 7 ? 0 : Math.min(Math.max(currentIndex - 2, 0), carouselTasks.length - 5);
+  const markerIndices = carouselTasks.length <= 7
+    ? carouselTasks.map((_, index) => index)
     : Array.from({ length: 5 }, (_, index) => markerStart + index);
 
   return <div ref={graphRef} className={`mini-graph active-focus-graph tone-${tone}`} onClick={onCanvasClick}>
@@ -373,8 +395,8 @@ export function ActiveFocusGraph({ tasks, dependencies, focusTaskId, latestComme
       </defs>
       <rect width={VIEW_WIDTH} height={VIEW_HEIGHT} fill={tonePalette.canvas} />
       <rect width={VIEW_WIDTH} height={VIEW_HEIGHT} fill={`url(#${gridId})`} />
-      <ActiveGraphLayer key={focus.id} className={isTransitioning ? `active-focus-layer-current active-focus-enter-${transitionDirection}` : 'active-focus-layer-current'} focus={focus} tasks={tasks} dependencies={dependencies} markerId={markerId} latestComments={commentsByTask.get(focus.id) ?? []} onTaskClick={onTaskClick} onCommentMarkerEnter={(marker, taskId) => openCommentPopup(marker, taskId)} onCommentMarkerLeave={schedulePopupClose} onCommentMarkerClick={toggleCommentPopup} />
-      {outgoingFocus && <ActiveGraphLayer className={`active-focus-layer-outgoing active-focus-exit-${transitionDirection}`} focus={outgoingFocus} tasks={tasks} dependencies={dependencies} markerId={markerId} latestComments={commentsByTask.get(outgoingFocus.id) ?? []} onTaskClick={onTaskClick} onCommentMarkerEnter={(marker, taskId) => openCommentPopup(marker, taskId)} onCommentMarkerLeave={schedulePopupClose} onCommentMarkerClick={toggleCommentPopup} onAnimationEnd={finishTransition} />}
+      <ActiveGraphLayer key={focus.id} className={isTransitioning ? `active-focus-layer-current active-focus-enter-${transitionDirection}` : 'active-focus-layer-current'} focus={focus} tasks={liveTasks} dependencies={liveDependencies} markerId={markerId} latestComments={commentsByTask.get(focus.id) ?? []} onTaskClick={onTaskClick} onCommentMarkerEnter={(marker, taskId) => openCommentPopup(marker, taskId)} onCommentMarkerLeave={schedulePopupClose} onCommentMarkerClick={toggleCommentPopup} />
+      {outgoingFocus && <ActiveGraphLayer className={`active-focus-layer-outgoing active-focus-exit-${transitionDirection}`} focus={outgoingFocus} tasks={liveTasks} dependencies={liveDependencies} markerId={markerId} latestComments={commentsByTask.get(outgoingFocus.id) ?? []} onTaskClick={onTaskClick} onCommentMarkerEnter={(marker, taskId) => openCommentPopup(marker, taskId)} onCommentMarkerLeave={schedulePopupClose} onCommentMarkerClick={toggleCommentPopup} onAnimationEnd={finishTransition} />}
     </svg>
     {commentPopup && createPortal(<aside
       ref={popupRef}
@@ -387,15 +409,15 @@ export function ActiveFocusGraph({ tasks, dependencies, focusTaskId, latestComme
       onClick={(event) => event.stopPropagation()}
     >
       <header><strong>最近评论</strong><span className="active-comment-popup-actions"><button className="active-comment-add" type="button" aria-label="添加评论" data-tooltip="添加评论" onClick={() => openCommentEditor(commentPopup.taskId)}><MessageCirclePlus /></button><button type="button" aria-label="关闭评论" onClick={() => setCommentPopup(null)}><X /></button></span></header>
-      {commentPopup.comments.length ? <div className="active-comment-list">{commentPopup.comments.map((comment) => <article key={comment.taskId + comment.createdAt}><time>{new Intl.DateTimeFormat('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(comment.createdAt))}</time><p>{comment.content}</p></article>)}</div> : <div className="active-comment-empty"><p>暂无评论</p></div>}
+      {commentPopup.comments.length ? <div className="active-comment-list">{commentPopup.comments.map((comment, idx) => <article key={comment.id ?? `${comment.taskId}-${comment.createdAt}-${idx}`}><time>{new Intl.DateTimeFormat('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(comment.createdAt))}</time><p>{comment.content}</p></article>)}</div> : <div className="active-comment-empty"><p>暂无评论</p></div>}
     </aside>, document.body)}
-    {showCarousel && <div className="active-focus-carousel" aria-label={`活跃任务 ${currentIndex + 1} / ${activeTasks.length}`} aria-busy={isTransitioning}>
+    {showCarousel && <div className="active-focus-carousel" aria-label={`活跃任务 ${currentIndex + 1} / ${carouselTasks.length}`} aria-busy={isTransitioning}>
       <button className="active-carousel-arrow previous" type="button" aria-label="上一个活跃任务" title="上一个活跃任务" disabled={isTransitioning} onClick={(event) => changeFocus(event, -1)}><ChevronLeft /></button>
       <button className="active-carousel-arrow next" type="button" aria-label="下一个活跃任务" title="下一个活跃任务" disabled={isTransitioning} onClick={(event) => changeFocus(event, 1)}><ChevronRight /></button>
       <div className="active-carousel-dots">
         {markerStart > 0 && <span className="active-carousel-more" aria-hidden="true" />}
         {markerIndices.map((index) => {
-          const task = activeTasks[index];
+          const task = carouselTasks[index];
           return task ? <button
             className={index === currentIndex ? 'active-carousel-dot selected' : 'active-carousel-dot'}
             type="button"
@@ -406,7 +428,7 @@ export function ActiveFocusGraph({ tasks, dependencies, focusTaskId, latestComme
             onClick={(event) => selectFocus(event, index)}
           /> : null;
         })}
-        {markerStart + markerIndices.length < activeTasks.length && <span className="active-carousel-more" aria-hidden="true" />}
+        {markerStart + markerIndices.length < carouselTasks.length && <span className="active-carousel-more" aria-hidden="true" />}
       </div>
     </div>}
   </div>;

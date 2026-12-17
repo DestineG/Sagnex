@@ -3,11 +3,12 @@ import { useEffect, useState } from 'react';
 import { api } from './api';
 import { Shell } from './components/Shell';
 import { ActivePage } from './pages/ActivePage';
-import { DataPage } from './pages/DataPage';
 import { EventEditorPage } from './pages/EventEditorPage';
 import { EventsPage } from './pages/EventsPage';
-import { LabelsPage } from './pages/LabelsPage';
 import { LoginPage } from './pages/LoginPage';
+import { SettingsPage } from './pages/SettingsPage';
+import { TaskRedirectPage } from './pages/TaskRedirectPage';
+import { TimelinePage } from './pages/TimelinePage';
 
 export function App() {
   const [auth, setAuth] = useState<{ authRequired: boolean; authenticated: boolean } | null>(null);
@@ -26,10 +27,14 @@ export function App() {
     <Route path="login" element={<LoginPage onAuthenticated={refreshAuth} />} />
     <Route element={<Shell />}>
       <Route index element={<ActivePage />} />
-      <Route path="events" element={<EventsPage />} />
+      <Route path="memory" element={<EventsPage />} />
+      <Route path="events" element={<Navigate to="/memory" replace />} />
       <Route path="events/:eventId" element={<EventEditorPage />} />
-      <Route path="labels" element={<LabelsPage />} />
-      <Route path="data" element={<DataPage />} />
+      <Route path="tasks/:taskId" element={<TaskRedirectPage />} />
+      <Route path="timeline" element={<TimelinePage />} />
+      <Route path="settings" element={<SettingsPage />} />
+      <Route path="labels" element={<Navigate to="/settings?tab=labels" replace />} />
+      <Route path="data" element={<Navigate to="/settings?tab=data" replace />} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Route>
   </Routes>;

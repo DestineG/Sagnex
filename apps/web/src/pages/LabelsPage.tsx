@@ -132,7 +132,7 @@ function LabelDialog({ label, onClose, onSave }: { label?: Label; onClose: () =>
   </Dialog>;
 }
 
-export function LabelsPage() {
+export function LabelsPage({ embedded = false }: { embedded?: boolean }) {
   const queryClient = useQueryClient();
   const [editing, setEditing] = useState<Label | 'new' | null>(null);
   const [deleting, setDeleting] = useState<Label | null>(null);
@@ -142,8 +142,15 @@ export function LabelsPage() {
   const update = useMutation({ mutationFn: ({ id, value }: { id: string; value: { name: string; color: string; icon: LabelIcon } }) => api.updateLabel(id, value), onSuccess: async () => { setEditing(null); await refresh(); } });
   const remove = useMutation({ mutationFn: api.deleteLabel, onSuccess: async () => { setDeleting(null); await refresh(); } });
 
-  return <section className="page">
-    <header className="page-head"><div><h1>标签</h1><p>管理事件分类</p></div><button className="button primary" onClick={() => setEditing('new')}><Plus />新建标签</button></header>
+  return <section className={embedded ? 'labels-page embedded' : 'page'}>
+    {embedded ? (
+      <div className="embedded-section-head">
+        <div><h2>领域标签</h2><p>管理主存事件的正交领域标签</p></div>
+        <button className="button primary" onClick={() => setEditing('new')}><Plus />新建标签</button>
+      </div>
+    ) : (
+      <header className="page-head"><div><h1>标签</h1><p>管理事件分类</p></div><button className="button primary" onClick={() => setEditing('new')}><Plus />新建标签</button></header>
+    )}
     {isLoading ? <div className="empty-state">正在加载...</div> : labels.length === 0 ? <div className="empty-state"><h2>还没有标签</h2><button className="button primary" onClick={() => setEditing('new')}><Plus />新建标签</button></div> : <div className="label-list">
       {labels.map((label) => <div className="label-row" key={label.id}>
         <span className="label-name"><span className="label-symbol" style={{ color: getLabelDisplayColor(label) }}><LabelIconView icon={label.icon} /></span>{label.name}</span>

@@ -1,10 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Cloud, CloudUpload, Database, Download, FileClock, FileUp, RefreshCw, Save, Server, Trash2 } from 'lucide-react';
+import { Cloud, CloudUpload, Database, Download, FileClock, FileUp, Play, RefreshCw, Save, Server, ShieldCheck, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { api, downloadJson, exportStamp, formatDate, type WebDavBackupEntry } from '../api';
 import { Dialog } from '../components/Dialog';
 
-type NoticeScope = 'local' | 'config' | 'latest' | 'versions';
+type NoticeScope = 'local' | 'auto' | 'config' | 'latest' | 'versions';
 type Notice = { scope: NoticeScope; text: string; kind: 'success' | 'error' };
 
 function formatBytes(value: number | null) {
@@ -38,7 +38,7 @@ function ModuleNotice({ notice, scope }: { notice: Notice | null; scope: NoticeS
   return <p className={`module-notice ${notice.kind}`}>{notice.text}</p>;
 }
 
-export function DataPage() {
+export function DataPage({ embedded = false }: { embedded?: boolean }) {
   const queryClient = useQueryClient();
   const fileRef = useRef<HTMLInputElement>(null);
   const [importData, setImportData] = useState<unknown>(null);
@@ -59,6 +59,11 @@ export function DataPage() {
   }, [notice]);
 
   const { data: info, isLoading } = useQuery({ queryKey: ['data-info'], queryFn: api.dataInfo });
+  const { data: autoBackupStatus } = useQuery({
+    queryKey: ['auto-backup-status'],
+    queryFn: api.getAutoBackupStatus
+  });
+  const effectiveAutoBackup = autoBackupStatus ?? info?.autoBackup;
   const { data: webdavConfig } = useQuery({ queryKey: ['webdav-config'], queryFn: api.getWebDavConfig });
   const endpoint = endpointInput ?? webdavConfig?.endpoint ?? 'https://dav.jianguoyun.com/dav/';
   const username = usernameInput ?? webdavConfig?.username ?? '';
@@ -76,6 +81,17 @@ export function DataPage() {
     await queryClient.invalidateQueries({ queryKey: ['webdav-backups'] });
   };
   const exportBackup = useMutation({ mutationFn: api.exportBackup, onSuccess: (value) => downloadJson(`sagnex-backup-${exportStamp()}.json`, value) });
+  const runAutoBackup = useMutation({
+    mutationFn: api.runAutoBackup,
+    onSuccess: async (status) => {
+      queryClient.setQueryData(['auto-backup-status'], status);
+      setNotice({ scope: 'auto', kind: 'success', text: '定时热备已立即执行并完成 GFS 滚动校验' });
+      await queryClient.invalidateQueries({ queryKey: ['data-info'] });
+    },
+    onError: (cause) => {
+      setNotice({ scope: 'auto', kind: 'error', text: cause instanceof Error ? cause.message : '执行热备失败' });
+    }
+  });
   const importBackup = useMutation({
     mutationFn: api.importBackup,
     onSuccess: async (result) => {
@@ -135,9 +151,63 @@ export function DataPage() {
     if (fileRef.current) fileRef.current.value = '';
   }
 
-  return <section className="page data-page">
-    <header className="page-head data-page-head"><div><h1>数据与备份</h1><p>管理本地数据文件与云端备份</p></div></header>
+  return <section className={embedded ? 'data-page embedded' : 'page data-page'}>
+    {!embedded && <header className="page-head data-page-head"><div><h1>数据与备份</h1><p>管理本地数据文件与云端备份</p></div></header>}
     <div className="data-layout">
+      <section className="auto-backup-panel" aria-label="自动定时热备状态">
+        <div className="auto-backup-head">
+          <div className="local-backup-title">
+            <span className="data-panel-icon"><ShieldCheck /></span>
+            <div>
+              <h2>自动定时热备（GFS 滚动策略）</h2>
+              <p>每日 SQLite Online Backup 热备与可选 WebDAV 异地同步</p>
+            </div>
+          </div>
+          <button
+            className="button primary"
+            type="button"
+            onClick={() => runAutoBackup.mutate()}
+            disabled={runAutoBackup.isPending}
+          >
+            <Play />{runAutoBackup.isPending ? '热备中...' : '立即执行热备'}
+          </button>
+        </div>
+        <div className="auto-backup-stats">
+          <div className="auto-backup-stat">
+            <span>最近本地热备</span>
+            <strong>{effectiveAutoBackup?.lastLocalBackupAt ? formatDate(effectiveAutoBackup.lastLocalBackupAt) : '尚未执行'}</strong>
+          </div>
+          <div className="auto-backup-stat">
+            <span>本地快照文件</span>
+            <strong>{effectiveAutoBackup ? `${effectiveAutoBackup.localFileCount} 份` : '—'}</strong>
+          </div>
+          <div className="auto-backup-stat">
+            <span>GFS 保留档位</span>
+            <strong>
+              {effectiveAutoBackup
+                ? `日 ${effectiveAutoBackup.retention.daily} · 周 ${effectiveAutoBackup.retention.weekly} · 月 ${effectiveAutoBackup.retention.monthly}`
+                : '—'}
+            </strong>
+          </div>
+          <div className="auto-backup-stat">
+            <span>WebDAV 自动同步</span>
+            <strong>
+              {!effectiveAutoBackup?.lastWebDavSync ? (
+                <span className="muted">尚未同步</span>
+              ) : effectiveAutoBackup.lastWebDavSync.status === 'succeeded' ? (
+                <span className="sync-ok">成功 · {formatDate(effectiveAutoBackup.lastWebDavSync.at)}</span>
+              ) : (
+                <span className="sync-fail" title={effectiveAutoBackup.lastWebDavSync.error ?? undefined}>
+                  失败 · {formatDate(effectiveAutoBackup.lastWebDavSync.at)}
+                  {effectiveAutoBackup.lastWebDavSync.error ? `（${effectiveAutoBackup.lastWebDavSync.error}）` : ''}
+                </span>
+              )}
+            </strong>
+          </div>
+        </div>
+        <ModuleNotice notice={notice} scope="auto" />
+      </section>
+
       <section className="local-backup-bar">
         <div className="local-backup-title"><span className="data-panel-icon"><Database /></span><div><h2>本地数据与文件</h2><p>查看存储位置，导入或导出完整数据</p></div></div>
         <div className="local-backup-summary"><Server /><div><strong>{isLoading ? '读取中...' : `${info?.eventCount ?? 0} 个事件 · ${info?.taskCount ?? 0} 个任务 · ${info?.labelCount ?? 0} 个标签`}</strong><div className="path-list"><p title={info?.databasePath}>数据库：{info?.databasePath}</p><p title={info?.backupDirectory ?? undefined}>恢复前备份：{info?.backupDirectory ?? '内存数据库不创建副本'}</p></div></div></div>

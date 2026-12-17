@@ -56,14 +56,16 @@ function edgeGeometry(source: Task, target: Task) {
 
 export function StatusOverviewGraph({ tasks, dependencies, onTaskClick }: StatusOverviewGraphProps) {
   const markerId = `${useId().replaceAll(':', '')}-status-arrow`;
-  if (tasks.length === 0) return <div className="status-overview-graph empty" role="img" aria-label="暂无任务" />;
-  const bounds = graphBounds(tasks);
-  const taskMap = new Map(tasks.map((task) => [task.id, task]));
+  const liveTasks = tasks.filter((task) => task.archivedAt == null);
+  const liveDependencies = dependencies.filter((edge) => edge.retiredAt == null);
+  if (liveTasks.length === 0) return <div className="status-overview-graph empty" role="img" aria-label="暂无任务" />;
+  const bounds = graphBounds(liveTasks);
+  const taskMap = new Map(liveTasks.map((task) => [task.id, task]));
   return <div className="status-overview-graph">
     <svg viewBox={`${bounds.minX} ${bounds.minY} ${bounds.width} ${bounds.height}`} preserveAspectRatio="xMidYMid meet" role="img" aria-label="完整任务状态图">
       <defs><marker id={markerId} markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M 0 0 L 8 4 L 0 8 Z" fill={GRAPH_EDGE_COLOR} /></marker></defs>
       <g className="status-overview-edges">
-        {dependencies.map((dependency) => {
+        {liveDependencies.map((dependency) => {
           const source = taskMap.get(dependency.sourceTaskId);
           const target = taskMap.get(dependency.targetTaskId);
           if (!source || !target) return null;
@@ -71,7 +73,7 @@ export function StatusOverviewGraph({ tasks, dependencies, onTaskClick }: Status
         })}
       </g>
       <g className="status-overview-nodes">
-        {tasks.map((task) => {
+        {liveTasks.map((task) => {
           const center = centerOf(task);
           const palette = statusColors[task.status];
           return <g

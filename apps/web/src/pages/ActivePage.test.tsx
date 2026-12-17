@@ -1,20 +1,22 @@
-import type { EventSummary, Task } from '@sagnex/contracts';
+import type { Comment, EventSummary, FocusWorkspace, Task } from '@sagnex/contracts';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api';
 import { ActivePage } from './ActivePage';
 
-const now = '2026-12-14T10:00:00.000Z';
+const now = '2026-12-17T10:00:00.000Z';
 
-function makeTask(eventId: string, id: string, status: Task['status']): Task {
+function makeTask(eventId: string, id: string, title: string, status: Task['status'] = 'in_progress'): Task {
   return {
     id,
     eventId,
-    title: status === 'paused' ? '暂停任务' : '推进任务',
+    title,
     description: '',
     status,
+    archivedAt: null,
+    revision: 1,
     positionX: 120,
     positionY: 80,
     createdAt: now,
@@ -23,18 +25,24 @@ function makeTask(eventId: string, id: string, status: Task['status']): Task {
   };
 }
 
-function makeEvent(overrides: Partial<EventSummary> & { id: string; title: string; status: EventSummary['status'] }): EventSummary {
+function makeEvent(overrides: Partial<EventSummary> & { id: string; title: string }): EventSummary {
+  const kind = overrides.kind ?? 'project';
   return {
     description: '',
+    kind,
     priority: 'medium',
+    summary: null,
     archivedAt: null,
     createdAt: now,
     updatedAt: now,
-    completedTasks: 0,
-    inProgressTasks: overrides.status === 'in_progress' ? 1 : 0,
-    pausedTasks: overrides.status === 'paused' ? 1 : 0,
-    totalTasks: 1,
+    revision: 1,
+    projectExecutionStatus: kind === 'project' ? 'in_progress' : null,
+    activityState: 'active',
+    taskCounts: { total: 2, notStarted: 0, inProgress: 1, paused: 0, completed: 1 },
     labels: [],
+    isFocused: true,
+    isEventFocused: true,
+    focusedTaskIds: [],
     previewFocusTaskId: null,
     previewTasks: [],
     previewDependencies: [],
@@ -54,116 +62,157 @@ function renderActivePage() {
   );
 }
 
-describe('ActivePage unified grid, status, and priority visuals', () => {
+describe('ActivePage v10 Focus Workbench', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     vi.spyOn(api, 'listLabels').mockResolvedValue([]);
   });
 
-  it('renders a single active grid in backend order with status classes, footer indicators, tone wiring, summary counts, and priority badges', async () => {
-    const runningTask = makeTask('11111111-1111-4111-8111-111111111111', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'in_progress');
-    const pausedTask = makeTask('33333333-3333-4333-8333-333333333333', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', 'paused');
-
-    vi.spyOn(api, 'listEvents').mockResolvedValue([
-      makeEvent({
-        id: '11111111-1111-4111-8111-111111111111',
-        title: '高优进行中',
-        status: 'in_progress',
-        priority: 'high',
-        previewFocusTaskId: runningTask.id,
-        previewTasks: [runningTask]
-      }),
-      makeEvent({
-        id: '22222222-2222-4222-8222-222222222222',
-        title: '普通进行中',
-        status: 'in_progress',
-        priority: 'medium'
-      }),
-      makeEvent({
-        id: '33333333-3333-4333-8333-333333333333',
-        title: '低优暂停中',
-        status: 'paused',
-        priority: 'low',
-        previewFocusTaskId: pausedTask.id,
-        previewTasks: [pausedTask]
-      })
-    ]);
-
-    const { container } = renderActivePage();
-    await waitFor(() => expect(screen.getByText('高优进行中')).toBeInTheDocument());
-
-    // Single continuous grid without vertical group sections or group headers
-    expect(container.querySelectorAll('.active-grid')).toHaveLength(1);
-    expect(container.querySelectorAll('.active-group')).toHaveLength(0);
-    expect(container.querySelectorAll('.active-group-head')).toHaveLength(0);
-
-    // Lightweight summary count appears in both page header and snapshot heading
-    expect(container.querySelector('.active-page-summary')).toHaveTextContent('进行中 2 · 已暂停 1');
-    expect(container.querySelector('.snapshot-heading-summary')).toHaveTextContent('进行中 2 · 已暂停 1');
-
-    // High priority has badge and priority-high class; medium is silent; low has badge
-    expect(screen.getByLabelText('高优先级')).toBeInTheDocument();
-    expect(screen.getByLabelText('低优先级')).toBeInTheDocument();
-    expect(screen.queryByLabelText('中优先级')).not.toBeInTheDocument();
-
-    const cards = Array.from(container.querySelectorAll('.event-card'));
-    expect(cards).toHaveLength(3);
-    expect(cards.map((card) => card.querySelector('h2')?.textContent)).toEqual(['高优进行中', '普通进行中', '低优暂停中']);
-
-    expect(cards[0]!.className).toContain('status-in_progress');
-    expect(cards[0]!.className).toContain('priority-high');
-    expect(cards[1]!.className).toContain('status-in_progress');
-    expect(cards[1]!.className).toContain('priority-medium');
-    expect(cards[2]!.className).toContain('status-paused');
-    expect(cards[2]!.className).toContain('priority-low');
-
-    // Graph tone syncs with event status
-    expect(cards[0]!.querySelector('.active-focus-graph')?.className).toContain('tone-default');
-    expect(cards[2]!.querySelector('.active-focus-graph')?.className).toContain('tone-paused');
-
-    // Footer shows explicit status anchor on the left and "更新于 ..." timestamp on the right
-    expect(cards[0]!.querySelector('.event-card-status')).toHaveTextContent('进行中');
-    expect(cards[0]!.querySelector('.event-card-status')?.className).toContain('status-in_progress');
-    expect(cards[2]!.querySelector('.event-card-status')).toHaveTextContent('已暂停');
-    expect(cards[2]!.querySelector('.event-card-status')?.className).toContain('status-paused');
-    cards.forEach((card) => {
-      expect(card.querySelector('.event-card-foot time')?.textContent).toMatch(/^更新于 /);
+  it('renders 3-tier Focus sections, governance strip, blockers, DAG toggle, and active-unfocused drawer', async () => {
+    const projectEvent = makeEvent({
+      id: '11111111-1111-4111-8111-111111111111',
+      title: '2027 暑期实习 · 大模型推理优化',
+      kind: 'project',
+      priority: 'high',
+      projectExecutionStatus: 'in_progress'
     });
-    expect(screen.queryByText('最近更新')).not.toBeInTheDocument();
-  });
+    const projectTask = makeTask(projectEvent.id, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', '完成 CUDA 性能案例', 'in_progress');
+    projectEvent.previewFocusTaskId = projectTask.id;
+    projectEvent.previewTasks = [projectTask];
 
-  it('omits zero segments from summary counts when only one status exists', async () => {
-    vi.spyOn(api, 'listEvents').mockResolvedValue([
-      makeEvent({ id: '11111111-1111-4111-8111-111111111111', title: '唯一进行中', status: 'in_progress', priority: 'medium' })
-    ]);
+    const domainEvent = makeEvent({
+      id: '22222222-2222-4222-8222-222222222222',
+      title: 'CUDA 算子与编译器',
+      kind: 'domain',
+      priority: 'medium',
+      isEventFocused: false,
+      focusedTaskIds: ['bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb']
+    });
+    const domainTask = makeTask(domainEvent.id, 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', 'GPU 算子深度优化 + NCU', 'not_started');
+    const prereqTask = makeTask(domainEvent.id, 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', '理解 GPU 显存访问', 'in_progress');
+    const domainComment: Comment = {
+      id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+      eventId: null,
+      taskId: domainTask.id,
+      kind: 'milestone',
+      content: '完成 Warp Stall Sampling 剖析',
+      createdAt: now,
+      eventIdAtRecord: domainEvent.id
+    };
+
+    const practiceEvent = makeEvent({
+      id: '33333333-3333-4333-8333-333333333333',
+      title: '英语',
+      kind: 'practice',
+      priority: 'medium'
+    });
+    const practiceTask = makeTask(practiceEvent.id, 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', '英语口语交流', 'in_progress');
+    const practiceComment: Comment = {
+      id: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+      eventId: null,
+      taskId: practiceTask.id,
+      kind: 'note',
+      content: '与 AI 进行 15 分钟英文技术交流',
+      createdAt: now,
+      eventIdAtRecord: practiceEvent.id
+    };
+
+    const workspace: FocusWorkspace = {
+      projects: [{
+        event: projectEvent,
+        focusItems: [{ id: '10000000-0000-4000-8000-000000000001', eventId: projectEvent.id, taskId: null, createdAt: now }],
+        tasks: [projectTask],
+        latestComments: [],
+        blockers: []
+      }],
+      domainsAndCollections: [{
+        event: domainEvent,
+        focusItems: [{ id: '10000000-0000-4000-8000-000000000002', eventId: null, taskId: domainTask.id, createdAt: now }],
+        tasks: [domainTask],
+        latestComments: [domainComment],
+        blockers: [{ taskId: domainTask.id, prerequisites: [prereqTask] }]
+      }],
+      practices: [{
+        event: practiceEvent,
+        focusItems: [{ id: '10000000-0000-4000-8000-000000000003', eventId: practiceEvent.id, taskId: null, createdAt: now }],
+        tasks: [practiceTask],
+        latestComments: [practiceComment],
+        blockers: []
+      }],
+      inboxEventId: '44444444-4444-4444-8444-444444444444',
+      inboxPendingCount: 3,
+      stalledProjectCount: 1,
+      readyToArchiveProjectCount: 1,
+      activeUnfocusedCount: 1
+    };
+
+    const unfocusedEvent = makeEvent({
+      id: '55555555-5555-4555-8555-555555555555',
+      title: '操作系统',
+      kind: 'domain',
+      isFocused: false,
+      isEventFocused: false
+    });
+
+    vi.spyOn(api, 'getFocus').mockResolvedValue(workspace);
+    vi.spyOn(api, 'listEvents').mockResolvedValue({ events: [unfocusedEvent], cursor: null });
+    const setFocusSpy = vi.spyOn(api, 'setFocus').mockResolvedValue({ workspace, changed: true });
 
     const { container } = renderActivePage();
-    await waitFor(() => expect(screen.getByText('唯一进行中')).toBeInTheDocument());
-    expect(container.querySelector('.active-page-summary')).toHaveTextContent('进行中 1');
-    expect(container.querySelector('.active-page-summary')?.textContent).not.toContain('已暂停');
-    expect(container.querySelector('.snapshot-heading-summary')).toHaveTextContent('进行中 1');
-    expect(container.querySelector('.event-card-status')).toHaveTextContent('进行中');
+    await waitFor(() => expect(screen.getByText('2027 暑期实习 · 大模型推理优化')).toBeInTheDocument());
+
+    // Header summary counts
+    expect(container.querySelector('.active-page-summary')).toHaveTextContent('阶段战役 1 · 聚焦专项 1 · 持续修炼 1');
+
+    // Governance strip
+    expect(screen.getByText(/Inbox 待分流/)).toBeInTheDocument();
+    expect(screen.getByText(/卡滞\/待归档战役/)).toBeInTheDocument();
+    expect(screen.getByText(/活跃未关注/)).toBeInTheDocument();
+
+    // 3 sections present
+    expect(screen.getByRole('region', { name: '阶段战役' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: '聚焦专项' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: '持续修炼' })).toBeInTheDocument();
+
+    // Domain compact card shows blocker and latest comment, no progress bar
+    expect(screen.getByText('GPU 算子深度优化 + NCU')).toBeInTheDocument();
+    expect(screen.getByText(/阻塞：理解 GPU 显存访问/)).toBeInTheDocument();
+    expect(screen.getByText('完成 Warp Stall Sampling 剖析')).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: '聚焦专项' }).querySelector('.progress')).toBeNull();
+
+    // Expand DAG on domain card
+    fireEvent.click(screen.getByRole('button', { name: '展开 DAG' }));
+    expect(screen.getByRole('button', { name: '收起 DAG' })).toBeInTheDocument();
+
+    // Practice strip shows latest log without progress bar
+    expect(screen.getByText('与 AI 进行 15 分钟英文技术交流')).toBeInTheDocument();
+
+    // Open active-unfocused drawer and add focus
+    fireEvent.click(screen.getByRole('button', { name: /活跃未关注/ }));
+    await waitFor(() => expect(screen.getByText('操作系统')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: '加入关注' }));
+    await waitFor(() => {
+      expect(setFocusSpy).toHaveBeenCalledWith({
+        target: { type: 'event', eventId: unfocusedEvent.id },
+        focused: true
+      });
+    });
   });
 
-  it('shows paused status summary and footer badge when all active events are paused', async () => {
-    vi.spyOn(api, 'listEvents').mockResolvedValue([
-      makeEvent({ id: '33333333-3333-4333-8333-333333333333', title: '唯一暂停中', status: 'paused', priority: 'high' })
-    ]);
+  it('shows empty guidance when no focus items exist', async () => {
+    vi.spyOn(api, 'getFocus').mockResolvedValue({
+      projects: [],
+      domainsAndCollections: [],
+      practices: [],
+      inboxEventId: null,
+      inboxPendingCount: 0,
+      stalledProjectCount: 0,
+      readyToArchiveProjectCount: 0,
+      activeUnfocusedCount: 0
+    });
 
-    const { container } = renderActivePage();
-    await waitFor(() => expect(screen.getByText('唯一暂停中')).toBeInTheDocument());
-    expect(container.querySelector('.active-page-summary')).toHaveTextContent('已暂停 1');
-    expect(container.querySelector('.active-page-summary')?.textContent).not.toContain('进行中');
-    expect(container.querySelector('.snapshot-heading-summary')).toHaveTextContent('已暂停 1');
-    expect(container.querySelector('.event-card')?.className).toContain('status-paused');
-    expect(container.querySelector('.event-card-status')).toHaveTextContent('已暂停');
-  });
-
-  it('hides summary counts when there are no active events', async () => {
-    vi.spyOn(api, 'listEvents').mockResolvedValue([]);
-
-    const { container } = renderActivePage();
-    await waitFor(() => expect(screen.getByText('没有活跃事件')).toBeInTheDocument());
-    expect(container.querySelector('.active-page-summary')).toBeNull();
+    renderActivePage();
+    await waitFor(() => expect(screen.getByText('当前工作集为空')).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: '前往主存全景挑选' })).toBeInTheDocument();
   });
 });

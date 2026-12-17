@@ -1,17 +1,17 @@
-import { Activity, Database, LayoutList, Tags } from 'lucide-react';
-import { NavLink, Outlet, useNavigate } from 'react-router-dom';
-import { LogOut } from 'lucide-react';
+import { Compass, Crosshair, History, LogOut, Settings } from 'lucide-react';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { api } from '../api';
 
 const links = [
-  { to: '/', label: '活跃', icon: Activity, end: true },
-  { to: '/events', label: '事件', icon: LayoutList },
-  { to: '/labels', label: '标签', icon: Tags },
-  { to: '/data', label: '数据', icon: Database }
+  { to: '/', label: '聚焦工作台', icon: Crosshair, end: true, matchPrefixes: [] as string[] },
+  { to: '/memory', label: '主存全景', icon: Compass, end: false, matchPrefixes: ['/events'] },
+  { to: '/timeline', label: '演进复盘', icon: History, end: false, matchPrefixes: [] as string[] },
+  { to: '/settings', label: '系统设置', icon: Settings, end: false, matchPrefixes: ['/labels', '/data'] }
 ];
 
 export function Shell() {
   const navigate = useNavigate();
+  const location = useLocation();
   async function logout() {
     await api.logout();
     navigate('/login', { replace: true });
@@ -21,7 +21,20 @@ export function Shell() {
     <aside className="sidebar">
       <div className="brand"><img src="/sagnex-mark.svg" alt="" /><span>SAGNEX</span></div>
       <nav aria-label="主导航">
-        {links.map(({ to, label, icon: Icon, end }) => <NavLink key={to} to={to} end={end} className={({ isActive }) => isActive ? 'nav-link active' : 'nav-link'}><Icon /><span>{label}</span></NavLink>)}
+        {links.map(({ to, label, icon: Icon, end, matchPrefixes }) => (
+          <NavLink
+            key={to}
+            to={to}
+            end={end}
+            className={({ isActive }) => {
+              const matched = isActive || matchPrefixes.some((prefix) => location.pathname === prefix || location.pathname.startsWith(`${prefix}/`));
+              return matched ? 'nav-link active' : 'nav-link';
+            }}
+          >
+            <Icon />
+            <span>{label}</span>
+          </NavLink>
+        ))}
       </nav>
       <button className="nav-link nav-logout" type="button" onClick={() => void logout()}><LogOut /><span>退出登录</span></button>
     </aside>

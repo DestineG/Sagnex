@@ -1,26 +1,104 @@
-import type { CopyEventInput, EventGraph, EventPriority, Label, StateChange, Task, TaskComment, TaskStatus } from '@sagnex/contracts';
+import type {
+  CommentKind,
+  CopyEventInput,
+  EventGraph,
+  Label,
+  SetRelationInput,
+  Task,
+  TaskStatus,
+  UpdateEventInput
+} from '@sagnex/contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Background, Controls, Handle, MarkerType, Position, ReactFlow, ReactFlowProvider,
-  useEdgesState, useNodesState, useReactFlow, useViewport,
-  type Connection, type Edge, type Node, type NodeProps
+  Background,
+  Controls,
+  Handle,
+  MarkerType,
+  Position,
+  ReactFlow,
+  ReactFlowProvider,
+  useEdgesState,
+  useNodesState,
+  useReactFlow,
+  useViewport,
+  type Connection,
+  type Edge,
+  type Node,
+  type NodeProps
 } from '@xyflow/react';
-import { Archive, ArchiveRestore, ArrowLeft, Check, CheckCircle2, ChevronDown, Circle, CirclePlay, Copy, Download, FileJson, ImageDown, LayoutTemplate, Maximize2, MoreHorizontal, Pause, PauseCircle, Play, Plus, Send, Trash2 } from 'lucide-react';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import {
+  Archive,
+  ArchiveRestore,
+  ArrowLeft,
+  CheckCircle2,
+  ChevronDown,
+  Circle,
+  CirclePlay,
+  Copy,
+  Download,
+  Eye,
+  EyeOff,
+  FileJson,
+  GitBranch,
+  ImageDown,
+  LayoutTemplate,
+  List,
+  Maximize2,
+  MoreHorizontal,
+  MoveRight,
+  PauseCircle,
+  Pin,
+  PinOff,
+  Plus,
+  X
+} from 'lucide-react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type PointerEvent as ReactPointerEvent
+} from 'react';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { ApiError, api, downloadBlob, downloadJson, eventStatusText, exportStamp, formatDate, formatStatusDate, taskStatusText } from '../api';
+import {
+  ApiError,
+  api,
+  downloadBlob,
+  downloadJson,
+  exportStamp,
+  formatStatusDate,
+  getEventStatusLabel,
+  taskStatusText
+} from '../api';
 import { CopyEventDialog } from '../components/CopyEventDialog';
 import { Dialog } from '../components/Dialog';
-import { EmojiTextInput } from '../components/EmojiTextInput';
+import { ArchiveEventDialog } from '../components/editor/ArchiveEventDialog';
+import { EventInspector } from '../components/editor/EventInspector';
+import { EventListView } from '../components/editor/EventListView';
+import { MoveTasksDialog } from '../components/editor/MoveTasksDialog';
+import { TaskInspector } from '../components/editor/TaskInspector';
 import { graphPngBlob } from '../components/GraphSvg';
-import { LabelPicker } from '../components/LabelPicker';
-import { PrioritySegmented } from '../components/PriorityBadge';
+import { KindBadge } from '../components/KindBadge';
 import { createMiniMapBounds, expandMiniMapBounds, type WorldBounds } from '../components/canvasMiniMapGeometry';
 import { findFreeTaskPosition, FLOW_NODE_HEIGHT, FLOW_NODE_WIDTH } from '../components/taskNodeGeometry';
 import { computeAutoLayout } from '../layout';
 
-type TaskNodeData = { title: string; description: string; status: TaskStatus; statusChangedAt: string; archived: boolean };
+type TaskNodeData = {
+  title: string;
+  description: string;
+  status: TaskStatus;
+  statusChangedAt: string;
+  archived: boolean;
+  isFocused: boolean;
+};
 type TaskFlowNode = Node<TaskNodeData, 'task'>;
+type EditorViewMode = 'canvas' | 'list';
+
+function defaultViewModeFor(kind: EventGraph['kind']): EditorViewMode {
+  return kind === 'practice' || kind === 'collection' ? 'list' : 'canvas';
+}
 
 function TaskNode({ data, selected }: NodeProps<TaskFlowNode>) {
   const StatusIcon = {
@@ -29,11 +107,18 @@ function TaskNode({ data, selected }: NodeProps<TaskFlowNode>) {
     paused: PauseCircle,
     completed: CheckCircle2
   }[data.status];
-  return <div className={`task-node status-${data.status} ${selected ? 'selected' : ''}`}>
-    {!data.archived && <Handle type="target" position={Position.Left} />}
-    <strong>{data.title}</strong>{data.description && <p>{data.description}</p>}<span className="task-node-foot"><span><StatusIcon />{taskStatusText[data.status]}</span><time>{formatStatusDate(data.statusChangedAt)}</time></span>
-    {!data.archived && <Handle type="source" position={Position.Right} />}
-  </div>;
+  return (
+    <div className={`task-node status-${data.status} ${selected ? 'selected' : ''}${data.isFocused ? ' focused' : ''}`}>
+      {!data.archived && <Handle type="target" position={Position.Left} />}
+      <strong>{data.title}</strong>
+      {data.description && <p>{data.description}</p>}
+      <span className="task-node-foot">
+        <span><StatusIcon />{taskStatusText[data.status]}</span>
+        <time>{formatStatusDate(data.statusChangedAt)}</time>
+      </span>
+      {!data.archived && <Handle type="source" position={Position.Right} />}
+    </div>
+  );
 }
 
 const nodeTypes = { task: TaskNode };
@@ -264,103 +349,101 @@ function TaskDialog({ successor, onClose, onCreate }: { successor?: boolean; onC
     setBusy(true);
     try { await onCreate({ title: title.trim(), description: description.trim() }); } catch (cause) { setError(cause instanceof Error ? cause.message : '创建失败'); setBusy(false); }
   }
-  return <Dialog title={successor ? '新建后继任务' : '新建任务'} onClose={onClose} onSubmit={submit} submitLabel={successor ? '创建后继任务' : '添加到画布'} busy={busy}>
+  return <Dialog title={successor ? '新建后继任务' : '新建任务'} onClose={onClose} onSubmit={submit} submitLabel={successor ? '创建后继任务' : '添加任务'} busy={busy}>
     <label className="field"><span>标题</span><input autoFocus value={title} onChange={(event) => setTitle(event.target.value)} maxLength={160} placeholder="任务名称" /></label>
     <label className="field"><span>简介</span><textarea value={description} onChange={(event) => setDescription(event.target.value)} rows={3} maxLength={2000} placeholder="可选" /></label>
     {error && <p className="error-banner">{error}</p>}
   </Dialog>;
 }
 
-function EventInspector({ graph, labels, onUpdate }: { graph: EventGraph; labels: Label[]; onUpdate: (value: { title?: string; description?: string; priority?: EventPriority; labelIds?: string[] }) => void }) {
-  const [title, setTitle] = useState(graph.title);
-  const [description, setDescription] = useState(graph.description);
-  useEffect(() => {
-    if (graph.archivedAt || (title === graph.title && description === graph.description) || !title.trim()) return;
-    const timer = window.setTimeout(() => onUpdate({ title: title.trim(), description }), 600);
-    return () => window.clearTimeout(timer);
-  }, [description, graph.archivedAt, graph.description, graph.title, onUpdate, title]);
-  const selectedLabels = graph.labels.map((label) => label.id);
-  return <div className="inspector-content">
-    <section><p className="inspector-label">事件</p><label className="field compact"><span>标题</span><input value={title} onChange={(event) => setTitle(event.target.value)} disabled={Boolean(graph.archivedAt)} /></label><label className="field compact"><span>简介</span><EmojiTextInput rows={4} value={description} onChange={setDescription} maxLength={2000} disabled={Boolean(graph.archivedAt)} /></label></section>
-    <section><p className="inspector-label">优先级</p><PrioritySegmented value={graph.priority} onChange={(priority) => onUpdate({ priority })} disabled={Boolean(graph.archivedAt)} /></section>
-    <section><p className="inspector-label">标签</p><LabelPicker labels={labels} selectedIds={selectedLabels} onChange={(labelIds) => onUpdate({ labelIds })} disabled={Boolean(graph.archivedAt)} /></section>
-    <section><p className="inspector-label">进度</p><strong>{graph.completedTasks} / {graph.totalTasks}</strong><span className="progress wide"><i style={{ width: `${graph.totalTasks ? (graph.completedTasks / graph.totalTasks) * 100 : 0}%` }} /></span></section>
-  </div>;
-}
-
-function TaskInspector({ graph, task, history, comments, autoFocusComment, onUpdate, onTransition, onCreateComment, onDeleteComment, onSelectTask, onDelete, transitionPending, commentPending, deletePending }: {
+function Editor({
+  graph,
+  labels,
+  onExportJson,
+  onOpenArchiveDialog,
+  onRestoreEvent,
+  onCopy
+}: {
   graph: EventGraph;
-  task: Task;
-  history: StateChange[];
-  comments: TaskComment[];
-  autoFocusComment?: boolean;
-  onUpdate: (value: { title?: string; description?: string }) => void;
-  onTransition: (status: TaskStatus, comment: string, onSuccess: () => void) => void;
-  onCreateComment: (content: string, onSuccess: () => void) => void;
-  onDeleteComment: (id: string) => void;
-  onSelectTask: (id: string) => void;
-  onDelete: () => void;
-  transitionPending: boolean;
-  commentPending: boolean;
-  deletePending: boolean;
+  labels: Label[];
+  onExportJson: () => void;
+  onOpenArchiveDialog: () => void;
+  onRestoreEvent: () => void;
+  onCopy: (input: CopyEventInput) => Promise<void>;
 }) {
-  const [title, setTitle] = useState(task.title);
-  const [description, setDescription] = useState(task.description);
-  const [statusComment, setStatusComment] = useState('');
-  const [comment, setComment] = useState('');
-  useEffect(() => {
-    if (graph.archivedAt || !title.trim() || (title === task.title && description === task.description)) return;
-    const timer = window.setTimeout(() => onUpdate({ title: title.trim(), description }), 600);
-    return () => window.clearTimeout(timer);
-  }, [description, graph.archivedAt, onUpdate, task.description, task.status, task.title, title]);
-  const incoming = graph.dependencies.filter((edge) => edge.targetTaskId === task.id).map((edge) => graph.tasks.find((candidate) => candidate.id === edge.sourceTaskId)).filter(Boolean) as Task[];
-  const transitionTo = (status: TaskStatus) => onTransition(status, statusComment, () => setStatusComment(''));
-  return <div className="inspector-content">
-    <section><p className="inspector-label">任务信息</p><label className="field compact"><span>标题</span><input value={title} onChange={(event) => setTitle(event.target.value)} disabled={Boolean(graph.archivedAt)} /></label><label className="field compact"><span>简介</span><textarea rows={4} value={description} onChange={(event) => setDescription(event.target.value)} disabled={Boolean(graph.archivedAt)} /></label><div className="field compact"><span>前置任务</span>{incoming.length ? <div className="dependency-list">{incoming.map((item) => <button type="button" key={item.id} onClick={() => onSelectTask(item.id)}>{item.title}<i>{taskStatusText[item.status]}</i></button>)}</div> : <p className="muted">无</p>}</div></section>
-    <section><p className="inspector-label">状态</p><strong>{taskStatusText[task.status]}</strong>{!graph.archivedAt && <><label className="field compact status-comment"><span>本次状态备注（可选）</span><EmojiTextInput rows={2} value={statusComment} onChange={setStatusComment} maxLength={500} /></label><div className="task-actions">
-      {task.status === 'not_started' && <button className="button primary" disabled={transitionPending} onClick={() => transitionTo('in_progress')}><Play />开始</button>}
-      {task.status === 'in_progress' && <><button className="button" disabled={transitionPending} onClick={() => transitionTo('paused')}><Pause />暂停</button><button className="button primary" disabled={transitionPending} onClick={() => transitionTo('completed')}><Check />完成</button></>}
-      {task.status === 'paused' && <><button className="button" disabled={transitionPending} onClick={() => transitionTo('in_progress')}><Play />继续</button><button className="button primary" disabled={transitionPending} onClick={() => transitionTo('completed')}><Check />完成</button></>}
-      {task.status === 'completed' && <button className="button" disabled={transitionPending} onClick={() => transitionTo('in_progress')}><Play />重新打开</button>}
-    </div></>}
-    </section>
-    <section><p className="inspector-label">任务评论</p>{!graph.archivedAt && <form className="comment-compose" onSubmit={(event) => { event.preventDefault(); if (comment.trim()) onCreateComment(comment.trim(), () => setComment('')); }}><EmojiTextInput aria-label="任务评论" rows={2} maxLength={1000} value={comment} onChange={setComment} placeholder="记录补充信息" autoFocus={autoFocusComment} trailing={<button className="icon-button primary-icon" type="submit" disabled={!comment.trim() || commentPending} aria-label="提交评论" data-tooltip="提交评论"><Send /></button>} /></form>}{comments.length ? <div className="comment-list">{comments.map((item) => <article key={item.id}><p>{item.content}</p><footer><time>{formatDate(item.createdAt)}</time>{!graph.archivedAt && <button className="icon-button danger" type="button" aria-label="删除评论" data-tooltip="删除评论" onClick={() => onDeleteComment(item.id)}><Trash2 /></button>}</footer></article>)}</div> : <p className="muted">暂无评论</p>}</section>
-    <section><p className="inspector-label">状态历史</p>{history.length ? <div className="history-list">{history.map((change) => <div key={change.id}><i /><span>{taskStatusText[change.fromStatus]} → {taskStatusText[change.toStatus]}{change.comment && <em>{change.comment}</em>}<time>{formatDate(change.changedAt)}</time></span></div>)}</div> : <p className="muted">尚无状态变化</p>}</section>
-    {!graph.archivedAt && <section><button className="button danger-text" disabled={deletePending} onClick={onDelete}><Trash2 />{deletePending ? '删除中' : '删除任务'}</button></section>}
-  </div>;
-}
-
-function Editor({ graph, labels, onExportJson, onArchive, onRestoreEvent, onCopy }: { graph: EventGraph; labels: Label[]; onExportJson: () => void; onArchive: () => void; onRestoreEvent: () => void; onCopy: (input: CopyEventInput) => Promise<void> }) {
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const selectedTaskId = searchParams.get('task');
   const autoFocusComment = searchParams.get('comment') === '1';
+
+  const [viewMode, setViewMode] = useState<EditorViewMode>(() => defaultViewModeFor(graph.kind));
+  const [showArchived, setShowArchived] = useState(false);
+  const [selectedMoveIds, setSelectedMoveIds] = useState<string[]>([]);
+  const [moveDialogTaskIds, setMoveDialogTaskIds] = useState<string[] | null>(null);
+  const [suggestedNextTasks, setSuggestedNextTasks] = useState<Task[]>([]);
   const [exportOpen, setExportOpen] = useState(false);
   const [eventActionsOpen, setEventActionsOpen] = useState(false);
   const [copyOpen, setCopyOpen] = useState(false);
   const [taskDialog, setTaskDialog] = useState<{ sourceTaskId: string | null } | null>(null);
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState('');
+
   const flowCanvasRef = useRef<HTMLDivElement>(null);
   const [canvasSize, setCanvasSize] = useState({ width: 1, height: 1 });
   const { fitView, setCenter } = useReactFlow();
   const viewport = useViewport();
   const centeredTaskId = useRef<string | null>(null);
+
   const refresh = async () => {
-    await queryClient.invalidateQueries({ queryKey: ['event', graph.id] });
-    await queryClient.invalidateQueries({ queryKey: ['events'] });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['event', graph.id] }),
+      queryClient.invalidateQueries({ queryKey: ['events'] }),
+      queryClient.invalidateQueries({ queryKey: ['focus'] })
+    ]);
   };
-  const visibleTasks = graph.tasks;
-  const visibleDependencies = graph.dependencies;
-  const mappedNodes = useMemo<TaskFlowNode[]>(() => visibleTasks.map((task) => ({ id: task.id, type: 'task', position: { x: task.positionX, y: task.positionY }, data: { title: task.title, description: task.description, status: task.status, statusChangedAt: task.statusChangedAt, archived: Boolean(graph.archivedAt) } })), [graph.archivedAt, visibleTasks]);
-  const mappedEdges = useMemo<Edge[]>(() => visibleDependencies.map((edge) => ({ id: edge.id, source: edge.sourceTaskId, target: edge.targetTaskId, markerEnd: { type: MarkerType.ArrowClosed }, animated: false })), [visibleDependencies]);
+
+  const focusedTaskSet = useMemo(() => new Set(graph.focusedTaskIds), [graph.focusedTaskIds]);
+  const archivedTaskCount = useMemo(() => graph.tasks.filter((t) => t.archivedAt != null).length, [graph.tasks]);
+  const visibleTasks = useMemo(
+    () => graph.tasks.filter((task) => showArchived || task.archivedAt == null),
+    [graph.tasks, showArchived]
+  );
+  const visibleDependencies = useMemo(() => {
+    const visibleIds = new Set(visibleTasks.map((t) => t.id));
+    return graph.dependencies.filter((edge) => edge.retiredAt == null && visibleIds.has(edge.sourceTaskId) && visibleIds.has(edge.targetTaskId));
+  }, [graph.dependencies, visibleTasks]);
+
+  const mappedNodes = useMemo<TaskFlowNode[]>(() => visibleTasks.map((task) => ({
+    id: task.id,
+    type: 'task',
+    position: { x: task.positionX, y: task.positionY },
+    data: {
+      title: task.title,
+      description: task.description,
+      status: task.status,
+      statusChangedAt: task.statusChangedAt,
+      archived: Boolean(graph.archivedAt || task.archivedAt),
+      isFocused: focusedTaskSet.has(task.id)
+    }
+  })), [focusedTaskSet, graph.archivedAt, visibleTasks]);
+
+  const mappedEdges = useMemo<Edge[]>(() => visibleDependencies.map((edge) => ({
+    id: edge.id,
+    source: edge.sourceTaskId,
+    target: edge.targetTaskId,
+    markerEnd: { type: MarkerType.ArrowClosed },
+    animated: false
+  })), [visibleDependencies]);
+
   const [nodes, setNodes, onNodesChange] = useNodesState<TaskFlowNode>(mappedNodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>(mappedEdges);
+
   useEffect(() => setNodes(mappedNodes), [mappedNodes, setNodes]);
   useEffect(() => setNodes((current) => current.map((node) => ({ ...node, selected: node.id === selectedTaskId }))), [mappedNodes, selectedTaskId, setNodes]);
   useEffect(() => setEdges(mappedEdges), [mappedEdges, setEdges]);
+
   useEffect(() => {
-    if (!selectedTaskId) {
+    if (viewMode !== 'canvas' || !selectedTaskId) {
       centeredTaskId.current = null;
       return;
     }
@@ -371,7 +454,8 @@ function Editor({ graph, labels, onExportJson, onArchive, onRestoreEvent, onCopy
       zoom: Math.min(1.2, Math.max(0.9, viewport.zoom)),
       duration: 250
     });
-  }, [selectedTaskId, setCenter, viewport.zoom, visibleTasks]);
+  }, [selectedTaskId, setCenter, viewMode, viewport.zoom, visibleTasks]);
+
   useLayoutEffect(() => {
     const element = flowCanvasRef.current;
     if (!element) return;
@@ -380,18 +464,27 @@ function Editor({ graph, labels, onExportJson, onArchive, onRestoreEvent, onCopy
     const observer = new ResizeObserver(update);
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  }, [viewMode]);
 
   const selectedTask = graph.tasks.find((task) => task.id === selectedTaskId);
-  const { data: history = [] } = useQuery({ queryKey: ['task-history', selectedTaskId], queryFn: () => api.getTaskHistory(selectedTaskId!), enabled: Boolean(selectedTaskId) });
-  const { data: comments = [] } = useQuery({ queryKey: ['task-comments', selectedTaskId], queryFn: () => api.listTaskComments(selectedTaskId!), enabled: Boolean(selectedTaskId) });
+  const { data: history = [] } = useQuery({
+    queryKey: ['task-history', selectedTaskId],
+    queryFn: () => api.getTaskHistory(selectedTaskId!),
+    enabled: Boolean(selectedTaskId)
+  });
+  const { data: comments = [] } = useQuery({
+    queryKey: ['task-comments', selectedTaskId],
+    queryFn: () => api.listTaskComments(selectedTaskId!),
+    enabled: Boolean(selectedTaskId)
+  });
+
   const createTask = useMutation({
     mutationFn: ({ value, sourceTaskId }: { value: { title: string; description: string }; sourceTaskId: string | null }) => {
       const visibleBounds = {
         x: -viewport.x / viewport.zoom,
         y: -viewport.y / viewport.zoom,
-        width: canvasSize.width / viewport.zoom,
-        height: canvasSize.height / viewport.zoom
+        width: Math.max(600, canvasSize.width / viewport.zoom),
+        height: Math.max(400, canvasSize.height / viewport.zoom)
       };
       const sourceNode = sourceTaskId ? nodes.find((node) => node.id === sourceTaskId) : undefined;
       if (sourceTaskId && !sourceNode) throw new Error('选中的任务不存在');
@@ -403,7 +496,7 @@ function Editor({ graph, labels, onExportJson, onArchive, onRestoreEvent, onCopy
         nodes,
         sourceTaskId ? undefined : visibleBounds
       );
-      const input = { ...value, positionX: position.x, positionY: position.y };
+      const input = { ...value, positionX: position.x, positionY: position.y, expectedRevision: graph.revision };
       return sourceTaskId
         ? api.createSuccessorTask(sourceTaskId, input).then((result) => result.task)
         : api.createTask(graph.id, input);
@@ -413,11 +506,13 @@ function Editor({ graph, labels, onExportJson, onArchive, onRestoreEvent, onCopy
       await refresh();
       centeredTaskId.current = null;
       setSearchParams({ task: task.id });
-    }
+    },
+    onError: (cause) => setError(cause instanceof Error ? cause.message : '创建任务失败')
   });
+
   useEffect(() => {
     function handleCanvasShortcut(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.repeat || taskDialog || graph.archivedAt) return;
+      if (viewMode !== 'canvas' || event.defaultPrevented || event.repeat || taskDialog || graph.archivedAt) return;
       const target = event.target;
       const canvas = flowCanvasRef.current;
       if (!(target instanceof HTMLElement) || !canvas?.contains(target)) return;
@@ -434,76 +529,137 @@ function Editor({ graph, labels, onExportJson, onArchive, onRestoreEvent, onCopy
     }
     window.addEventListener('keydown', handleCanvasShortcut, true);
     return () => window.removeEventListener('keydown', handleCanvasShortcut, true);
-  }, [createTask.isPending, graph.archivedAt, selectedTaskId, setSearchParams, taskDialog]);
-  const updateEvent = useMutation({ mutationFn: (value: { title?: string; description?: string; priority?: EventPriority; labelIds?: string[] }) => api.updateEvent(graph.id, value), onSuccess: refresh, onError: (cause) => setError(cause.message) });
-  const updateTask = useMutation({ mutationFn: ({ id, value }: { id: string; value: { title?: string; description?: string } }) => api.updateTask(id, value), onSuccess: refresh, onError: (cause) => setError(cause.message) });
-  const transition = useMutation({ mutationFn: ({ id, status, confirmed = false, comment }: { id: string; status: TaskStatus; confirmed?: boolean; comment: string; afterSuccess: () => void }) => api.transitionTask(id, status, confirmed, comment), onSuccess: async (_result, variables) => { variables.afterSuccess(); await refresh(); if (selectedTaskId) await queryClient.invalidateQueries({ queryKey: ['task-history', selectedTaskId] }); }, onError: async (cause, variables) => {
-    if (cause instanceof ApiError && cause.details?.code === 'SOFT_DEPENDENCY_CONFIRMATION') {
-      const names = cause.details.tasks.map((task: Task) => task.title).join('、');
-      if (window.confirm(`前置任务“${names}”尚未完成，仍要开始吗？`)) transition.mutate({ ...variables, confirmed: true });
-    } else setError(cause.message);
-  } });
-  const createComment = useMutation({ mutationFn: ({ taskId, content }: { taskId: string; content: string; afterSuccess: () => void }) => api.createTaskComment(taskId, content), onSuccess: async (_result, variables) => { variables.afterSuccess(); await queryClient.invalidateQueries({ queryKey: ['task-comments', variables.taskId] }); await refresh(); }, onError: (cause) => setError(cause.message) });
-  const removeComment = useMutation({ mutationFn: api.deleteTaskComment, onSuccess: async () => { if (selectedTaskId) await queryClient.invalidateQueries({ queryKey: ['task-comments', selectedTaskId] }); await refresh(); }, onError: (cause) => setError(cause.message) });
-  const removeTask = useMutation({
-    mutationFn: api.deleteTask,
-    onMutate: async (taskId) => {
-      const queryKey = ['event', graph.id] as const;
-      await Promise.all([
-        queryClient.cancelQueries({ queryKey }),
-        queryClient.cancelQueries({ queryKey: ['task-history', taskId] }),
-        queryClient.cancelQueries({ queryKey: ['task-comments', taskId] })
-      ]);
-      const previousGraph = queryClient.getQueryData<EventGraph>(queryKey) ?? graph;
-      const deletedTask = previousGraph.tasks.find((task) => task.id === taskId);
-      const remainingTasks = previousGraph.tasks.filter((task) => task.id !== taskId);
-      const nearestTask = deletedTask ? [...remainingTasks].sort((a, b) => {
-        const distanceA = (a.positionX - deletedTask.positionX) ** 2 + (a.positionY - deletedTask.positionY) ** 2;
-        const distanceB = (b.positionX - deletedTask.positionX) ** 2 + (b.positionY - deletedTask.positionY) ** 2;
-        return distanceA - distanceB;
-      })[0] : undefined;
+  }, [createTask.isPending, graph.archivedAt, selectedTaskId, setSearchParams, taskDialog, viewMode]);
 
-      queryClient.setQueryData<EventGraph>(queryKey, (current) => current ? {
-        ...current,
-        tasks: current.tasks.filter((task) => task.id !== taskId),
-        dependencies: current.dependencies.filter((edge) => edge.sourceTaskId !== taskId && edge.targetTaskId !== taskId)
-      } : current);
-      setNodes((current) => current.filter((node) => node.id !== taskId));
-      setEdges((current) => current.filter((edge) => edge.source !== taskId && edge.target !== taskId));
-      setSearchParams({});
+  const updateEvent = useMutation({
+    mutationFn: (value: UpdateEventInput) => api.updateEvent(graph.id, value),
+    onSuccess: refresh,
+    onError: (cause) => setError(cause.message)
+  });
+  const updateTask = useMutation({
+    mutationFn: ({ id, value }: { id: string; value: { title?: string; description?: string; expectedRevision?: number } }) => api.updateTask(id, value),
+    onSuccess: refresh,
+    onError: (cause) => setError(cause.message)
+  });
 
-      if (nearestTask) {
-        window.requestAnimationFrame(() => {
-          void setCenter(nearestTask.positionX + FLOW_NODE_WIDTH / 2, nearestTask.positionY + FLOW_NODE_HEIGHT / 2, {
-            zoom: Math.min(1.2, Math.max(0.9, viewport.zoom)),
-            duration: 250
-          });
-        });
+  const transition = useMutation({
+    mutationFn: ({ id, status, confirmed = false, comment, revision }: { id: string; status: TaskStatus; confirmed?: boolean; comment: string; revision?: number; afterSuccess: () => void }) =>
+      api.transitionTask(id, { toStatus: status, confirmSoftDependencies: confirmed, comment, expectedRevision: revision }),
+    onSuccess: async (result, variables) => {
+      variables.afterSuccess();
+      if (result.focusRemoved && result.suggestedNextTasks.length > 0) {
+        setSuggestedNextTasks(result.suggestedNextTasks);
       }
-      return { previousGraph, selectedTaskId };
+      await refresh();
+      if (selectedTaskId) await queryClient.invalidateQueries({ queryKey: ['task-history', selectedTaskId] });
     },
-    onSuccess: async (_result, taskId) => {
-      queryClient.removeQueries({ queryKey: ['task-history', taskId] });
-      queryClient.removeQueries({ queryKey: ['task-comments', taskId] });
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['event', graph.id] }),
-        queryClient.invalidateQueries({ queryKey: ['events'] })
-      ]);
-    },
-    onError: async (cause, _taskId, context) => {
-      if (context?.previousGraph) queryClient.setQueryData(['event', graph.id], context.previousGraph);
-      centeredTaskId.current = null;
-      if (context?.selectedTaskId) setSearchParams({ task: context.selectedTaskId });
-      setError(cause.message);
-      await queryClient.invalidateQueries({ queryKey: ['event', graph.id] });
+    onError: async (cause, variables) => {
+      if (cause instanceof ApiError && (cause.code === 'SOFT_DEPENDENCY_CONFIRMATION' || cause.details?.code === 'SOFT_DEPENDENCY_CONFIRMATION')) {
+        const blockingIds = Array.isArray(cause.details?.blockingTaskIds) ? (cause.details.blockingTaskIds as string[]) : [];
+        const blockingTasks = Array.isArray(cause.details?.tasks) ? (cause.details.tasks as Task[]) : [];
+        const names = blockingTasks.length > 0
+          ? blockingTasks.map((t) => t.title).join('、')
+          : blockingIds.map((id) => graph.tasks.find((t) => t.id === id)?.title ?? id.slice(0, 8)).join('、');
+        if (window.confirm(`前置任务“${names || '未完成前置'}”尚未完成，仍要继续切换状态吗？`)) {
+          transition.mutate({ ...variables, confirmed: true });
+        }
+      } else {
+        setError(cause instanceof Error ? cause.message : '状态切换失败');
+      }
     }
   });
-  const createDependency = useMutation({ mutationFn: (connection: Connection) => api.createDependency(graph.id, { sourceTaskId: connection.source!, targetTaskId: connection.target! }), onSuccess: refresh, onError: (cause) => setError(cause.message) });
-  const deleteDependency = useMutation({ mutationFn: api.deleteDependency, onSuccess: refresh, onError: (cause) => setError(cause.message) });
 
-  function requestTaskDeletion(taskId: string) {
-    if (removeTask.isPending) return;
-    if (window.confirm('永久删除这个任务？任务历史、评论和相关依赖也会一并删除。')) removeTask.mutate(taskId);
+  const createComment = useMutation({
+    mutationFn: ({ target, content, kind }: { target: { taskId: string } | { eventId: string }; content: string; kind: CommentKind; afterSuccess: () => void }) =>
+      api.createComment({ ...target, content, kind }),
+    onSuccess: async (_result, variables) => {
+      variables.afterSuccess();
+      if ('taskId' in variables.target) {
+        await queryClient.invalidateQueries({ queryKey: ['task-comments', variables.target.taskId] });
+      }
+      await refresh();
+    },
+    onError: (cause) => setError(cause instanceof Error ? cause.message : '添加记录失败')
+  });
+
+  const toggleEventFocus = useMutation({
+    mutationFn: async () => {
+      if (graph.isEventFocused) {
+        await api.removeFocus({ target: { type: 'event', eventId: graph.id } });
+      } else {
+        await api.setFocus({ target: { type: 'event', eventId: graph.id }, focused: true });
+      }
+    },
+    onSuccess: refresh,
+    onError: (cause) => setError(cause instanceof Error ? cause.message : '切换关注失败')
+  });
+
+  const setTaskFocus = useMutation({
+    mutationFn: async ({ taskId, focused }: { taskId: string; focused: boolean }) => {
+      if (focused) {
+        await api.setFocus({ target: { type: 'task', taskId }, focused: true });
+      } else {
+        await api.removeFocus({ target: { type: 'task', taskId } });
+      }
+    },
+    onSuccess: async (_result, variables) => {
+      if (variables.focused) {
+        setSuggestedNextTasks((prev) => prev.filter((item) => item.id !== variables.taskId));
+      }
+      await refresh();
+    },
+    onError: (cause) => setError(cause instanceof Error ? cause.message : '切换任务关注失败')
+  });
+
+  const createRelation = useMutation({
+    mutationFn: ({ input }: { input: SetRelationInput; afterSuccess: () => void }) => api.setRelation(input),
+    onSuccess: async (_result, variables) => {
+      variables.afterSuccess();
+      await refresh();
+    },
+    onError: (cause) => setError(cause instanceof Error ? cause.message : '添加关联失败')
+  });
+
+  const deleteRelation = useMutation({
+    mutationFn: api.deleteRelation,
+    onSuccess: refresh,
+    onError: (cause) => setError(cause instanceof Error ? cause.message : '移除关联失败')
+  });
+
+  const archiveTask = useMutation({
+    mutationFn: ({ taskId, archived, revision }: { taskId: string; archived: boolean; revision?: number }) =>
+      api.archiveTask(taskId, { archived, expectedRevision: revision }),
+    onSuccess: async (_task, variables) => {
+      if (variables.archived && selectedTaskId === variables.taskId) {
+        setSearchParams({});
+      }
+      setSelectedMoveIds((prev) => prev.filter((id) => id !== variables.taskId));
+      await refresh();
+    },
+    onError: (cause) => setError(cause instanceof Error ? cause.message : '任务归档操作失败')
+  });
+
+  const createDependency = useMutation({
+    mutationFn: (connection: Connection) => api.createDependency(graph.id, {
+      sourceTaskId: connection.source!,
+      targetTaskId: connection.target!,
+      expectedRevision: graph.revision
+    }),
+    onSuccess: refresh,
+    onError: (cause) => setError(cause instanceof Error ? cause.message : '添加依赖失败')
+  });
+
+  const retireDependency = useMutation({
+    mutationFn: (edgeId: string) => api.deleteDependency(edgeId, { retirementReason: '画布移除依赖', expectedRevision: graph.revision }),
+    onSuccess: refresh,
+    onError: (cause) => setError(cause instanceof Error ? cause.message : '移除依赖失败')
+  });
+
+  function requestTaskArchive(task: Task) {
+    if (archiveTask.isPending) return;
+    if (window.confirm(`软归档任务“${task.title}”？任务历史和评论会完整保留，随时可恢复。`)) {
+      archiveTask.mutate({ taskId: task.id, archived: true, revision: task.revision });
+    }
   }
 
   async function saveLayout(nextNodes: TaskFlowNode[]) {
@@ -518,12 +674,15 @@ function Editor({ graph, labels, onExportJson, onArchive, onRestoreEvent, onCopy
       })
     } : current);
     try {
-      await api.updateLayout(graph.id, { positions: nextNodes.map((node) => ({ taskId: node.id, positionX: node.position.x, positionY: node.position.y })) });
+      await api.updateLayout(graph.id, {
+        positions: nextNodes.map((node) => ({ taskId: node.id, x: node.position.x, y: node.position.y }))
+      });
     } catch (cause) {
       queryClient.setQueryData(queryKey, previous);
       throw cause;
     }
   }
+
   function autoLayout() {
     const positions = computeAutoLayout(
       nodes.map((node) => node.id),
@@ -536,6 +695,7 @@ function Editor({ graph, labels, onExportJson, onArchive, onRestoreEvent, onCopy
     setNodes(next);
     void saveLayout(next).then(refresh).then(() => fitView({ padding: 0.25, duration: 300, maxZoom: 1.2 })).catch((cause: Error) => setError(cause.message));
   }
+
   async function exportCanvas() {
     setExporting(true);
     setError('');
@@ -549,95 +709,435 @@ function Editor({ graph, labels, onExportJson, onArchive, onRestoreEvent, onCopy
     }
   }
 
-  return <div className="editor-shell">
-    <div className="editor-commandbar">
-      <div className="commandbar-group">
-        {!graph.archivedAt && <button className="button primary" onClick={() => setTaskDialog({ sourceTaskId: null })}><Plus />任务</button>}
-        {!graph.archivedAt && <button className="button" onClick={autoLayout}><LayoutTemplate />自动布局</button>}
-        <button className="button" onClick={() => void fitView({ padding: 0.25, duration: 250, maxZoom: 1.2 })}><Maximize2 />适配视图</button>
+  function toggleMoveId(taskId: string) {
+    setSelectedMoveIds((prev) => prev.includes(taskId) ? prev.filter((id) => id !== taskId) : [...prev, taskId]);
+  }
+
+  return (
+    <div className="editor-shell">
+      <div className="editor-commandbar">
+        <div className="commandbar-group">
+          <div className="segmented compact" role="tablist" aria-label="编辑视图切换">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'canvas'}
+              className={viewMode === 'canvas' ? 'selected' : ''}
+              onClick={() => setViewMode('canvas')}
+            >
+              <GitBranch />画布
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === 'list'}
+              className={viewMode === 'list' ? 'selected' : ''}
+              onClick={() => setViewMode('list')}
+            >
+              <List />清单
+            </button>
+          </div>
+          {!graph.archivedAt && (
+            <button className="button primary" type="button" onClick={() => setTaskDialog({ sourceTaskId: null })}>
+              <Plus />任务
+            </button>
+          )}
+          {viewMode === 'canvas' && !graph.archivedAt && (
+            <button className="button" type="button" onClick={autoLayout}>
+              <LayoutTemplate />自动布局
+            </button>
+          )}
+          {viewMode === 'canvas' && (
+            <button className="button" type="button" onClick={() => void fitView({ padding: 0.25, duration: 250, maxZoom: 1.2 })}>
+              <Maximize2 />适配视图
+            </button>
+          )}
+        </div>
+
+        <span className="commandbar-divider" />
+
+        <div className="commandbar-group">
+          {!graph.archivedAt && (
+            <button
+              className={graph.isEventFocused ? 'button active' : 'button'}
+              type="button"
+              disabled={toggleEventFocus.isPending}
+              onClick={() => toggleEventFocus.mutate()}
+            >
+              {graph.isEventFocused ? <><PinOff />已关注事件</> : <><Pin />关注事件</>}
+            </button>
+          )}
+          {!graph.archivedAt && selectedTask && !selectedTask.archivedAt && (
+            <button
+              className="button"
+              type="button"
+              onClick={() => setMoveDialogTaskIds([selectedTask.id])}
+            >
+              <MoveRight />迁移任务
+            </button>
+          )}
+          {archivedTaskCount > 0 && (
+            <button
+              className={showArchived ? 'button active' : 'button'}
+              type="button"
+              onClick={() => setShowArchived((v) => !v)}
+            >
+              {showArchived ? <><EyeOff />隐藏归档任务 ({archivedTaskCount})</> : <><Eye />显示归档任务 ({archivedTaskCount})</>}
+            </button>
+          )}
+        </div>
+
+        <div className="commandbar-spacer" />
+
+        <div className="command-menu-wrap">
+          <button className={exportOpen ? 'button active' : 'button'} type="button" onClick={() => setExportOpen((value) => !value)} aria-expanded={exportOpen}>
+            <Download />导出<ChevronDown />
+          </button>
+          {exportOpen && (
+            <div className="command-menu">
+              <button type="button" disabled={exporting} onClick={() => { void exportCanvas(); setExportOpen(false); }}>
+                <ImageDown />画布 PNG
+              </button>
+              <button type="button" onClick={() => { onExportJson(); setExportOpen(false); }}>
+                <FileJson />事件分享包 JSON
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="command-menu-wrap align-right">
+          <button className={eventActionsOpen ? 'button active' : 'button'} type="button" onClick={() => setEventActionsOpen((value) => !value)} aria-expanded={eventActionsOpen}>
+            <MoreHorizontal />事件操作<ChevronDown />
+          </button>
+          {eventActionsOpen && (
+            <div className="command-menu">
+              <button type="button" onClick={() => { setEventActionsOpen(false); setCopyOpen(true); }}>
+                <Copy />复制事件
+              </button>
+              {graph.archivedAt ? (
+                <button type="button" onClick={() => { setEventActionsOpen(false); onRestoreEvent(); }}>
+                  <ArchiveRestore />恢复事件
+                </button>
+              ) : (
+                <button type="button" onClick={() => { setEventActionsOpen(false); onOpenArchiveDialog(); }}>
+                  <Archive />归档事件
+                </button>
+              )}
+            </div>
+          )}
+        </div>
       </div>
-      <span className="commandbar-divider" />
-      <div className="command-menu-wrap">
-        <button className={exportOpen ? 'button active' : 'button'} onClick={() => setExportOpen((value) => !value)} aria-expanded={exportOpen}><Download />导出<ChevronDown /></button>
-        {exportOpen && <div className="command-menu">
-          <button type="button" disabled={exporting} onClick={() => { void exportCanvas(); setExportOpen(false); }}><ImageDown />画布 PNG</button>
-          <button type="button" onClick={() => { onExportJson(); setExportOpen(false); }}><FileJson />事件 JSON</button>
-        </div>}
-      </div>
-      <div className="commandbar-spacer" />
-      <div className="command-menu-wrap align-right">
-        <button className={eventActionsOpen ? 'button active' : 'button'} type="button" onClick={() => setEventActionsOpen((value) => !value)} aria-expanded={eventActionsOpen}><MoreHorizontal />事件操作<ChevronDown /></button>
-        {eventActionsOpen && <div className="command-menu">
-          <button type="button" onClick={() => { setEventActionsOpen(false); setCopyOpen(true); }}><Copy />复制事件</button>
-          {graph.archivedAt
-            ? <button type="button" onClick={() => { setEventActionsOpen(false); onRestoreEvent(); }}><ArchiveRestore />恢复事件</button>
-            : <button type="button" onClick={() => { setEventActionsOpen(false); onArchive(); }}><Archive />归档事件</button>}
-        </div>}
+
+      <div className="editor-body">
+        <div className="flow-column">
+          {error && (
+            <div className="canvas-error">
+              <span>{error}</span>
+              <button type="button" onClick={() => setError('')} aria-label="关闭">×</button>
+            </div>
+          )}
+
+          {viewMode === 'canvas' ? (
+            <div className="flow-canvas" ref={flowCanvasRef}>
+              <ReactFlow
+                nodes={nodes}
+                edges={edges}
+                nodeTypes={nodeTypes}
+                onNodesChange={onNodesChange}
+                onEdgesChange={onEdgesChange}
+                onNodeClick={(event, node) => { (event.currentTarget as HTMLElement).focus(); setSearchParams({ task: node.id }); }}
+                onPaneClick={() => setSearchParams({})}
+                onNodeDragStop={(_event, node) => void saveLayout([{ ...node } as TaskFlowNode]).catch((cause: Error) => setError(cause.message))}
+                onConnect={(connection) => createDependency.mutate(connection)}
+                onEdgesDelete={(removed) => removed.forEach((edge) => retireDependency.mutate(edge.id))}
+                onBeforeDelete={async ({ nodes: pendingNodes }) => {
+                  if (pendingNodes.length === 0) return true;
+                  if (pendingNodes.length > 1) {
+                    setError('请一次只归档一个任务');
+                    return false;
+                  }
+                  const target = graph.tasks.find((t) => t.id === pendingNodes[0]!.id);
+                  if (target && !target.archivedAt) requestTaskArchive(target);
+                  return false;
+                }}
+                nodesDraggable={!graph.archivedAt}
+                nodesConnectable={!graph.archivedAt}
+                edgesFocusable={!graph.archivedAt}
+                deleteKeyCode={graph.archivedAt ? null : ['Backspace', 'Delete']}
+                fitView
+                fitViewOptions={{ padding: 0.22, maxZoom: 1.2 }}
+                minZoom={0.25}
+                maxZoom={1.6}
+                proOptions={{ hideAttribution: true }}
+              >
+                <Background gap={20} size={1} />
+                <Controls showInteractive={false} />
+                <CanvasMiniMap key={graph.id} nodes={nodes} edges={edges} canvasWidth={canvasSize.width} canvasHeight={canvasSize.height} />
+              </ReactFlow>
+            </div>
+          ) : (
+            <EventListView
+              graph={graph}
+              selectedTaskId={selectedTaskId}
+              selectedMoveIds={selectedMoveIds}
+              showArchived={showArchived}
+              onSelectTask={(taskId) => setSearchParams({ task: taskId })}
+              onToggleMoveId={toggleMoveId}
+              onOpenMoveDialog={() => setMoveDialogTaskIds([...selectedMoveIds])}
+              onClearMoveSelection={() => setSelectedMoveIds([])}
+              onQuickCreateTask={async (title) => {
+                await createTask.mutateAsync({ value: { title, description: '' }, sourceTaskId: null });
+              }}
+              onQuickTransition={(taskId, toStatus) => {
+                const targetTask = graph.tasks.find((t) => t.id === taskId);
+                transition.mutate({
+                  id: taskId,
+                  status: toStatus,
+                  comment: '',
+                  revision: targetTask?.revision,
+                  afterSuccess: () => undefined
+                });
+              }}
+              onRestoreTask={(taskId) => {
+                const targetTask = graph.tasks.find((t) => t.id === taskId);
+                archiveTask.mutate({ taskId, archived: false, revision: targetTask?.revision });
+              }}
+              creatingTask={createTask.isPending}
+              transitioning={transition.isPending}
+            />
+          )}
+
+          {suggestedNextTasks.length > 0 && (
+            <div className="successor-focus-banner" role="status" aria-label="后继任务关注推荐">
+              <div className="successor-focus-content">
+                <strong>已完成并移出关注</strong>
+                <span>是否将未完成的直接后继任务加入 Focus？</span>
+                <div className="successor-focus-list">
+                  {suggestedNextTasks.map((nextTask) => (
+                    <button
+                      key={nextTask.id}
+                      type="button"
+                      className="button small primary"
+                      disabled={setTaskFocus.isPending}
+                      onClick={() => setTaskFocus.mutate({ taskId: nextTask.id, focused: true })}
+                    >
+                      <Pin />加入关注：{nextTask.title}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="button small"
+                onClick={() => setSuggestedNextTasks([])}
+              >
+                <X />忽略
+              </button>
+            </div>
+          )}
+        </div>
+
+        <aside className="inspector">
+          {selectedTask ? (
+            <TaskInspector
+              key={selectedTask.id}
+              graph={graph}
+              task={selectedTask}
+              isTaskFocused={focusedTaskSet.has(selectedTask.id)}
+              history={history}
+              comments={comments}
+              autoFocusComment={autoFocusComment}
+              onUpdate={(value) => updateTask.mutate({ id: selectedTask.id, value })}
+              onTransition={(status, comment, afterSuccess) => transition.mutate({
+                id: selectedTask.id,
+                status,
+                comment,
+                revision: selectedTask.revision,
+                afterSuccess
+              })}
+              onToggleTaskFocus={() => setTaskFocus.mutate({
+                taskId: selectedTask.id,
+                focused: !focusedTaskSet.has(selectedTask.id)
+              })}
+              onCreateComment={(content, kind, afterSuccess) => createComment.mutate({
+                target: { taskId: selectedTask.id },
+                content,
+                kind,
+                afterSuccess
+              })}
+              onSelectTask={(id) => setSearchParams({ task: id })}
+              onArchiveTask={(archived) => {
+                if (archived) {
+                  requestTaskArchive(selectedTask);
+                } else {
+                  archiveTask.mutate({ taskId: selectedTask.id, archived: false, revision: selectedTask.revision });
+                }
+              }}
+              onOpenMoveSingle={() => setMoveDialogTaskIds([selectedTask.id])}
+              transitionPending={transition.isPending}
+              focusPending={setTaskFocus.isPending}
+              commentPending={createComment.isPending}
+              archivePending={archiveTask.isPending}
+            />
+          ) : (
+            <EventInspector
+              key={graph.id}
+              graph={graph}
+              labels={labels}
+              onUpdate={(value) => updateEvent.mutate(value)}
+              onToggleEventFocus={() => toggleEventFocus.mutate()}
+              onCreateEventComment={(content, kind, afterSuccess) => createComment.mutate({
+                target: { eventId: graph.id },
+                content,
+                kind,
+                afterSuccess
+              })}
+              onCreateRelation={(input, afterSuccess) => createRelation.mutate({ input, afterSuccess })}
+              onDeleteRelation={(relationId) => deleteRelation.mutate(relationId)}
+              focusPending={toggleEventFocus.isPending}
+              commentPending={createComment.isPending}
+              relationPending={createRelation.isPending || deleteRelation.isPending}
+            />
+          )}
+        </aside>
+
+        {taskDialog && (
+          <TaskDialog
+            successor={Boolean(taskDialog.sourceTaskId)}
+            onClose={() => setTaskDialog(null)}
+            onCreate={(value) => createTask.mutateAsync({ value, sourceTaskId: taskDialog.sourceTaskId }).then(() => undefined)}
+          />
+        )}
+        {copyOpen && <CopyEventDialog sourceTitle={graph.title} onClose={() => setCopyOpen(false)} onCopy={onCopy} />}
+        {moveDialogTaskIds && moveDialogTaskIds.length > 0 && (
+          <MoveTasksDialog
+            sourceGraph={graph}
+            taskIds={moveDialogTaskIds}
+            onClose={() => setMoveDialogTaskIds(null)}
+            onMoved={async (_result, targetEventId) => {
+              setMoveDialogTaskIds(null);
+              setSelectedMoveIds([]);
+              if (selectedTaskId && moveDialogTaskIds.includes(selectedTaskId)) {
+                setSearchParams({});
+              }
+              await Promise.all([
+                refresh(),
+                queryClient.invalidateQueries({ queryKey: ['event', targetEventId] })
+              ]);
+            }}
+          />
+        )}
+        <div className="sr-only" aria-live="polite">{updateEvent.isPending || updateTask.isPending ? '正在保存' : '已保存'}</div>
       </div>
     </div>
-    <div className="editor-body">
-    <div className="flow-column">
-      {error && <div className="canvas-error"><span>{error}</span><button onClick={() => setError('')} aria-label="关闭">×</button></div>}
-      <div className="flow-canvas" ref={flowCanvasRef}>
-        <ReactFlow
-          nodes={nodes} edges={edges} nodeTypes={nodeTypes}
-          onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
-          onNodeClick={(event, node) => { (event.currentTarget as HTMLElement).focus(); setSearchParams({ task: node.id }); }}
-          onPaneClick={() => setSearchParams({})}
-          onNodeDragStop={(_event, node) => void saveLayout([{ ...node } as TaskFlowNode]).catch((cause: Error) => setError(cause.message))}
-          onConnect={(connection) => createDependency.mutate(connection)}
-          onEdgesDelete={(removed) => removed.forEach((edge) => deleteDependency.mutate(edge.id))}
-          onBeforeDelete={async ({ nodes: pendingNodes }) => {
-            if (pendingNodes.length === 0) return true;
-            if (pendingNodes.length > 1) {
-              setError('请一次只删除一个任务');
-              return false;
-            }
-            requestTaskDeletion(pendingNodes[0]!.id);
-            return false;
-          }}
-          nodesDraggable={!graph.archivedAt} nodesConnectable={!graph.archivedAt}
-          edgesFocusable={!graph.archivedAt} deleteKeyCode={graph.archivedAt ? null : ['Backspace', 'Delete']}
-          fitView fitViewOptions={{ padding: 0.22, maxZoom: 1.2 }} minZoom={0.25} maxZoom={1.6} proOptions={{ hideAttribution: true }}
-        ><Background gap={20} size={1} /><Controls showInteractive={false} /><CanvasMiniMap key={graph.id} nodes={nodes} edges={edges} canvasWidth={canvasSize.width} canvasHeight={canvasSize.height} /></ReactFlow>
-      </div>
-    </div>
-    <aside className="inspector">
-      {selectedTask ? <TaskInspector key={selectedTask.id} graph={graph} task={selectedTask} history={history} comments={comments} autoFocusComment={autoFocusComment} onUpdate={(value) => updateTask.mutate({ id: selectedTask.id, value })} onTransition={(status, comment, afterSuccess) => transition.mutate({ id: selectedTask.id, status, comment, afterSuccess })} onCreateComment={(content, afterSuccess) => createComment.mutate({ taskId: selectedTask.id, content, afterSuccess })} onDeleteComment={(id) => { if (window.confirm('删除这条任务评论？')) removeComment.mutate(id); }} onSelectTask={(id) => setSearchParams({ task: id })} transitionPending={transition.isPending} commentPending={createComment.isPending} deletePending={removeTask.isPending} onDelete={() => requestTaskDeletion(selectedTask.id)} /> : <EventInspector key={graph.id} graph={graph} labels={labels} onUpdate={(value) => updateEvent.mutate(value)} />}
-    </aside>
-    {taskDialog && <TaskDialog successor={Boolean(taskDialog.sourceTaskId)} onClose={() => setTaskDialog(null)} onCreate={(value) => createTask.mutateAsync({ value, sourceTaskId: taskDialog.sourceTaskId }).then(() => undefined)} />}
-    {copyOpen && <CopyEventDialog sourceTitle={graph.title} onClose={() => setCopyOpen(false)} onCopy={onCopy} />}
-    <div className="sr-only" aria-live="polite">{updateEvent.isPending || updateTask.isPending ? '正在保存' : '已保存'}</div>
-    </div>
-  </div>;
+  );
 }
 
 export function EventEditorPage() {
   const { eventId = '' } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
-  const [returnTo] = useState<'/' | '/events'>(() => location.state && typeof location.state === 'object' && 'returnTo' in location.state && location.state.returnTo === '/' ? '/' : '/events');
-  const returnLabel = returnTo === '/' ? '返回活跃事件' : '返回事件列表';
+  const [returnTo] = useState<'/' | '/memory' | '/timeline'>(() => {
+    const raw = location.state && typeof location.state === 'object' && 'returnTo' in location.state ? location.state.returnTo : null;
+    if (raw === '/' || raw === '/timeline') return raw;
+    return '/memory';
+  });
+  const returnLabel = returnTo === '/' ? '返回聚焦工作台' : returnTo === '/timeline' ? '返回演进复盘' : '返回主存全景';
   const queryClient = useQueryClient();
-  const { data: graph, isLoading, error } = useQuery({ queryKey: ['event', eventId], queryFn: () => api.getEvent(eventId), enabled: Boolean(eventId) });
+  const [archiveDialogOpen, setArchiveDialogOpen] = useState(false);
+
+  const { data: graph, isLoading, error } = useQuery({
+    queryKey: ['event', eventId],
+    queryFn: () => api.getEvent(eventId),
+    enabled: Boolean(eventId)
+  });
   const { data: labels = [] } = useQuery({ queryKey: ['labels'], queryFn: api.listLabels });
-  const refresh = async () => { await queryClient.invalidateQueries({ queryKey: ['event', eventId] }); await queryClient.invalidateQueries({ queryKey: ['events'] }); };
-  const archive = useMutation({ mutationFn: () => api.archiveEvent(eventId), onSuccess: refresh });
-  const restore = useMutation({ mutationFn: () => api.restoreEvent(eventId), onSuccess: refresh });
-  const copyEvent = useMutation({ mutationFn: (input: CopyEventInput) => api.copyEvent(eventId, input), onSuccess: async (copied) => { await queryClient.invalidateQueries({ queryKey: ['events'] }); navigate(`/events/${copied.id}`, { state: { returnTo } }); } });
-  async function exportEventJson() { if (graph) downloadJson(`sagnex-${graph.title}-${exportStamp()}.json`, await api.exportEvent(graph.id)); }
+
+  const refresh = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['event', eventId] }),
+      queryClient.invalidateQueries({ queryKey: ['events'] }),
+      queryClient.invalidateQueries({ queryKey: ['focus'] })
+    ]);
+  };
+
+  const archive = useMutation({
+    mutationFn: (summary: string | null) => api.archiveEvent(eventId, { summary, expectedRevision: graph?.revision }),
+    onSuccess: async () => {
+      setArchiveDialogOpen(false);
+      await refresh();
+    }
+  });
+  const restore = useMutation({
+    mutationFn: () => api.restoreEvent(eventId, { expectedRevision: graph?.revision }),
+    onSuccess: refresh
+  });
+  const copyEvent = useMutation({
+    mutationFn: (input: CopyEventInput) => api.copyEvent(eventId, input),
+    onSuccess: async (copied) => {
+      await queryClient.invalidateQueries({ queryKey: ['events'] });
+      navigate(`/events/${copied.id}`, { state: { returnTo } });
+    }
+  });
+
+  async function exportEventJson() {
+    if (graph) downloadJson(`sagnex-${graph.title}-${exportStamp()}.json`, await api.exportEvent(graph.id));
+  }
+
   if (isLoading) return <div className="empty-state">正在加载事件...</div>;
-  if (error || !graph) return <div className="empty-state"><h2>无法打开事件</h2><p>{error?.message}</p><button className="button" onClick={() => navigate('/events')}>返回事件列表</button></div>;
-  return <section className="editor-page">
-    <header className="editor-head">
-      <button className="icon-button" onClick={() => navigate(returnTo)} aria-label={returnLabel} data-tooltip={returnLabel}><ArrowLeft /></button>
-      <div className="editor-heading"><h1>{graph.title}</h1><p>{graph.labels.map((label) => label.name).join(' · ') || '未分类'}</p></div>
-      <span className={`status-badge status-${graph.status}`}>{eventStatusText[graph.status]}</span>
-      <span className="save-state">自动保存</span>
-    </header>
-    <div className={graph.archivedAt ? 'editor-workspace archived' : 'editor-workspace'}>
-      {graph.archivedAt && <div className="archive-banner">该事件已归档，恢复后才能编辑。</div>}
-      <ReactFlowProvider><Editor graph={graph} labels={labels} onExportJson={() => void exportEventJson()} onArchive={() => archive.mutate()} onRestoreEvent={() => restore.mutate()} onCopy={(input) => copyEvent.mutateAsync(input).then(() => undefined)} /></ReactFlowProvider>
-    </div>
-  </section>;
+  if (error || !graph) {
+    return (
+      <div className="empty-state">
+        <h2>无法打开事件</h2>
+        <p>{error?.message}</p>
+        <button className="button" onClick={() => navigate('/memory')}>返回主存全景</button>
+      </div>
+    );
+  }
+
+  const statusInfo = getEventStatusLabel(graph);
+
+  return (
+    <section className="editor-page">
+      <header className="editor-head">
+        <button className="icon-button" onClick={() => navigate(returnTo)} aria-label={returnLabel} data-tooltip={returnLabel}>
+          <ArrowLeft />
+        </button>
+        <div className="editor-heading">
+          <div className="editor-heading-title-row">
+            <h1>{graph.title}</h1>
+            <KindBadge kind={graph.kind} showProject />
+          </div>
+          <p>{graph.labels.map((label) => label.name).join(' · ') || '未分类'}</p>
+        </div>
+        <span className={`status-badge ${statusInfo.toneClass}`}>{statusInfo.label}</span>
+        <span className="save-state">自动保存</span>
+      </header>
+
+      <div className={graph.archivedAt ? 'editor-workspace archived' : 'editor-workspace'}>
+        {graph.archivedAt && <div className="archive-banner">该事件已归档，恢复后才能编辑。</div>}
+        <ReactFlowProvider>
+          <Editor
+            key={graph.id}
+            graph={graph}
+            labels={labels}
+            onExportJson={() => void exportEventJson()}
+            onOpenArchiveDialog={() => setArchiveDialogOpen(true)}
+            onRestoreEvent={() => restore.mutate()}
+            onCopy={(input) => copyEvent.mutateAsync(input).then(() => undefined)}
+          />
+        </ReactFlowProvider>
+      </div>
+
+      {archiveDialogOpen && (
+        <ArchiveEventDialog
+          eventTitle={graph.title}
+          initialSummary={graph.summary}
+          busy={archive.isPending}
+          onClose={() => setArchiveDialogOpen(false)}
+          onConfirm={(summary) => archive.mutateAsync(summary).then(() => undefined)}
+        />
+      )}
+    </section>
+  );
 }

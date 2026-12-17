@@ -5,15 +5,24 @@ import { describe, expect, it, vi } from 'vitest';
 import { ActiveFocusGraph, calculateCommentPopupPosition } from './ActiveFocusGraph';
 
 const focus: Task = {
-  id: '00000000-0000-4000-8000-000000000001', eventId: '00000000-0000-4000-8000-000000000002',
-  title: '当前任务', description: '当前任务简介', status: 'in_progress', positionX: 280, positionY: 100,
-  createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', statusChangedAt: '2026-01-01T00:00:00.000Z'
+  id: '00000000-0000-4000-8000-000000000001',
+  eventId: '00000000-0000-4000-8000-000000000002',
+  title: '当前任务',
+  description: '当前任务简介',
+  status: 'in_progress',
+  archivedAt: null,
+  revision: 1,
+  positionX: 280,
+  positionY: 100,
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-01T00:00:00.000Z',
+  statusChangedAt: '2026-01-01T00:00:00.000Z'
 };
 const predecessor: Task = { ...focus, id: '00000000-0000-4000-8000-000000000003', title: '前置任务', status: 'completed', positionX: 0 };
 const successor: Task = { ...focus, id: '00000000-0000-4000-8000-000000000004', title: '后续任务', status: 'paused', positionX: 560 };
 const dependencies: Dependency[] = [
-  { id: '00000000-0000-4000-8000-000000000005', eventId: focus.eventId, sourceTaskId: predecessor.id, targetTaskId: focus.id, createdAt: focus.createdAt },
-  { id: '00000000-0000-4000-8000-000000000006', eventId: focus.eventId, sourceTaskId: focus.id, targetTaskId: successor.id, createdAt: focus.createdAt }
+  { id: '00000000-0000-4000-8000-000000000005', sourceTaskId: predecessor.id, targetTaskId: focus.id, createdAt: focus.createdAt, retiredAt: null, retirementReason: null },
+  { id: '00000000-0000-4000-8000-000000000006', sourceTaskId: focus.id, targetTaskId: successor.id, createdAt: focus.createdAt, retiredAt: null, retirementReason: null }
 ];
 
 describe('ActiveFocusGraph', () => {
@@ -55,8 +64,8 @@ describe('ActiveFocusGraph', () => {
       dependencies={dependencies}
       focusTaskId={focus.id}
       latestComments={[
-        { taskId: focus.id, content: '第二条评论 👍', createdAt: '2026-01-02T00:00:00.000Z' },
-        { taskId: focus.id, content: '第一条评论', createdAt: '2026-01-01T00:00:00.000Z' }
+        { id: '00000000-0000-4000-8000-000000000010', taskId: focus.id, content: '第二条评论 👍', kind: 'note', createdAt: '2026-01-02T00:00:00.000Z' },
+        { id: '00000000-0000-4000-8000-000000000011', taskId: focus.id, content: '第一条评论', kind: 'note', createdAt: '2026-01-01T00:00:00.000Z' }
       ]}
       onTaskClick={onTaskClick}
     />);

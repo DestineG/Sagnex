@@ -75,9 +75,11 @@ export function truncateSvgText(value: string, maxWidth: number, fontSize: numbe
 
 export function GraphSvg({ tasks, dependencies, className, width, height, interactive = false, showGrid = true, onTaskClick }: GraphSvgProps) {
   const markerId = `${useId().replaceAll(':', '')}-graph-arrow`;
-  if (tasks.length === 0) return null;
-  const bounds = boundsFor(tasks);
-  const taskMap = new Map(tasks.map((task) => [task.id, task]));
+  const liveTasks = tasks.filter((task) => task.archivedAt == null);
+  const liveDependencies = dependencies.filter((edge) => edge.retiredAt == null);
+  if (liveTasks.length === 0) return null;
+  const bounds = boundsFor(liveTasks);
+  const taskMap = new Map(liveTasks.map((task) => [task.id, task]));
   return <svg
     xmlns="http://www.w3.org/2000/svg"
     className={className}
@@ -91,14 +93,14 @@ export function GraphSvg({ tasks, dependencies, className, width, height, intera
     <defs>
       <pattern id="sagnex-grid" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="#dbe2dd" /></pattern>
       <marker id={markerId} markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M 0 0 L 9 4.5 L 0 9 Z" fill={GRAPH_EDGE_COLOR} /></marker>
-      {tasks.map((task) => <clipPath id={`task-text-${task.id}`} key={task.id}>
+      {liveTasks.map((task) => <clipPath id={`task-text-${task.id}`} key={task.id}>
         <rect x={task.positionX + 18} y={task.positionY + 9} width={NODE_WIDTH - 34} height="49" />
       </clipPath>)}
     </defs>
     <rect x={bounds.minX} y={bounds.minY} width={bounds.width} height={bounds.height} fill="#f6f8f6" />
     {showGrid && <rect x={bounds.minX} y={bounds.minY} width={bounds.width} height={bounds.height} fill="url(#sagnex-grid)" />}
     <g className="graph-edges">
-      {dependencies.map((dependency) => {
+      {liveDependencies.map((dependency) => {
         const source = taskMap.get(dependency.sourceTaskId);
         const target = taskMap.get(dependency.targetTaskId);
         if (!source || !target) return null;
@@ -106,7 +108,7 @@ export function GraphSvg({ tasks, dependencies, className, width, height, intera
       })}
     </g>
     <g className="graph-nodes">
-      {tasks.map((task) => {
+      {liveTasks.map((task) => {
         const palette = statusColors[task.status];
         const node = <g>
           <rect x={task.positionX} y={task.positionY} width={NODE_WIDTH} height={NODE_HEIGHT} rx="7" fill={palette.fill} stroke={palette.border} strokeWidth="2" />
@@ -139,12 +141,14 @@ export function GraphSvg({ tasks, dependencies, className, width, height, intera
 }
 
 export async function graphPngBlob(tasks: Task[], dependencies: Dependency[]): Promise<Blob> {
-  if (tasks.length === 0) throw new Error('画布中没有可导出的任务');
-  const bounds = boundsFor(tasks);
+  const liveTasks = tasks.filter((task) => task.archivedAt == null);
+  const liveDependencies = dependencies.filter((edge) => edge.retiredAt == null);
+  if (liveTasks.length === 0) throw new Error('画布中没有可导出的任务');
+  const bounds = boundsFor(liveTasks);
   const scale = Math.min(2, 2400 / Math.max(bounds.width, bounds.height));
   const width = Math.max(800, Math.round(bounds.width * scale));
   const height = Math.max(420, Math.round(bounds.height * scale));
-  const markup = renderToStaticMarkup(<GraphSvg tasks={tasks} dependencies={dependencies} width={width} height={height} />);
+  const markup = renderToStaticMarkup(<GraphSvg tasks={liveTasks} dependencies={liveDependencies} width={width} height={height} />);
   const source = new Blob([markup], { type: 'image/svg+xml;charset=utf-8' });
   const url = URL.createObjectURL(source);
   try {

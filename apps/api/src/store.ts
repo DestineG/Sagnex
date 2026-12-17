@@ -1,609 +1,1031 @@
+import * as C from "@sagnex/contracts";
 import {
-  backupEnvelopeSchema,
-  type BackupEnvelope,
-  type CopyEventInput,
-  type CreateDependencyInput,
-  type CreateEventInput,
-  type CreateLabelInput,
-  type CreateTaskCommentInput,
-  type CreateTaskInput,
-  type Dependency,
-  type EventGraph,
-  type EventPriority,
-  type EventStatus,
-  type EventSummary,
-  type Label,
-  type StateChange,
-  type Task,
-  type TaskComment,
-  type TaskStatus,
-  type UpdateEventInput,
-  type UpdateLabelInput,
-  type UpdateLayoutInput,
-  type UpdateTaskInput
-} from '@sagnex/contracts';
-import { and, asc, count, desc, eq, inArray } from 'drizzle-orm';
-import { mkdirSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import type { DatabaseContext } from './database.js';
-import { calculateEventStatus, canTransition, getActiveTaskCounts, getProgress, selectPreviewFocusTask, selectPreviewTaskIds, wouldCreateCycle } from './domain.js';
-import { InvalidLabelIconError, sanitizeLabelIcon } from './label-icon.js';
-import { dependencies, eventLabels, events, labels, stateChanges, taskComments, tasks } from './schema.js';
-
+  calculateEventExecution,
+  collectFocusWorkspace,
+  validateTaskTransition,
+  detectCycle,
+  planTaskMove,
+  adaptBackupV3ToV4,
+  validateBackupV4Integrity,
+} from "@sagnex/core";
+import { randomUUID, createHash } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import type { DatabaseContext } from "./database.js";
+import { sanitizeLabelIcon } from "./label-icon.js";
+const now = () => new Date().toISOString();
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === "object")
+    return Object.fromEntries(
+      Object.entries(value)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, v]) => [k, canonical(v)]),
+    );
+  return value;
+}
+const snake = (s: string) => s.replace(/[A-Z]/g, (c) => "_" + c.toLowerCase());
+const camel = (s: string) =>
+  s.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase());
 export class StoreError extends Error {
-  constructor(public readonly statusCode: number, message: string, public readonly details?: unknown) {
+  constructor(
+    public statusCode: number,
+    message: string,
+    public details?: unknown,
+    public code = "VALIDATION_ERROR",
+  ) {
     super(message);
   }
 }
-
-interface EventFilters {
-  search?: string;
-  status?: EventStatus;
-  priority?: EventPriority;
-  labelId?: string;
-  archived?: boolean;
-  active?: boolean;
-  preview?: 'focused' | 'full';
-}
-
-const ACTIVE_STATUS_WEIGHT: Record<EventStatus, number> = {
-  in_progress: 0,
-  paused: 1,
-  awaiting_progress: 2,
-  ready: 3,
-  creating: 4,
-  completed: 5
-};
-
-const PRIORITY_WEIGHT: Record<EventPriority, number> = {
-  high: 0,
-  medium: 1,
-  low: 2
-};
-
-function compareActiveEvents(a: EventSummary, b: EventSummary): number {
-  return (
-    (ACTIVE_STATUS_WEIGHT[a.status] ?? 9) - (ACTIVE_STATUS_WEIGHT[b.status] ?? 9) ||
-    (PRIORITY_WEIGHT[a.priority] ?? 1) - (PRIORITY_WEIGHT[b.priority] ?? 1) ||
-    b.updatedAt.localeCompare(a.updatedAt) ||
-    a.id.localeCompare(b.id)
-  );
-}
-
-const now = () => new Date().toISOString();
-const normalizeLabel = (value: string) => value.trim().toLocaleLowerCase();
-
+const tables = {
+  events: "events",
+  labels: "labels",
+  eventLabels: "event_labels",
+  tasks: "tasks",
+  taskLayouts: "task_layouts",
+  dependencies: "dependencies",
+  taskStateChanges: "task_state_changes",
+  comments: "comments",
+  focusItems: "focus_items",
+  eventRelations: "event_relations",
+  taskMoves: "task_moves",
+  operationReceipts: "operation_receipts",
+} as const;
 export class SagnexStore {
-  private readonly backupDirectory: string | null;
-
-  constructor(private readonly context: DatabaseContext, options: { backupDirectory?: string } = {}) {
-    this.backupDirectory = context.path === ':memory:'
-      ? null
-      : options.backupDirectory ?? join(dirname(context.path), 'backups');
+  constructor(
+    public context: DatabaseContext,
+    private options: { backupDirectory?: string } = {},
+  ) {}
+  getBackupDirectory() {
+    return (
+      this.options.backupDirectory ??
+      (this.context.path === ":memory:"
+        ? null
+        : join(dirname(this.context.path), "backups"))
+    );
   }
-
-  getBackupDirectory(): string | null {
-    return this.backupDirectory;
+  all<T = any>(table: string, where = "1", args: unknown[] = []): T[] {
+    return this.context.raw
+      .prepare(`SELECT * FROM ${table} WHERE ${where}`)
+      .all(...args)
+      .map((r) =>
+        Object.fromEntries(
+          Object.entries(r as object).map(([k, v]) => [camel(k), v]),
+        ),
+      ) as T[];
   }
-
-  async listLabels(): Promise<Label[]> {
-    const rows = await this.context.db
-      .select({
-        id: labels.id,
-        name: labels.name,
-        color: labels.color,
-        icon: labels.icon,
-        createdAt: labels.createdAt,
-        usageCount: count(eventLabels.eventId)
-      })
-      .from(labels)
-      .leftJoin(eventLabels, eq(labels.id, eventLabels.labelId))
-      .groupBy(labels.id)
-      .orderBy(asc(labels.name));
-    return rows;
+  insert(table: string, row: Record<string, any>) {
+    const keys = Object.keys(row);
+    this.context.raw
+      .prepare(
+        `INSERT INTO ${table} (${keys.map(snake).join(",")}) VALUES (${keys.map(() => "?").join(",")})`,
+      )
+      .run(...Object.values(row));
+    return row;
   }
-
-  async createLabel(input: CreateLabelInput): Promise<Label> {
-    const timestamp = now();
-    let icon: string;
-    try { icon = sanitizeLabelIcon(input.icon ?? 'tag'); } catch (error) {
-      if (error instanceof InvalidLabelIconError) throw new StoreError(400, error.message);
-      throw error;
-    }
-    const row = { id: crypto.randomUUID(), name: input.name, normalizedName: normalizeLabel(input.name), color: input.color, icon, createdAt: timestamp };
-    try {
-      await this.context.db.insert(labels).values(row);
-    } catch {
-      throw new StoreError(409, '同名标签已存在');
-    }
-    return { id: row.id, name: row.name, color: row.color, icon: row.icon, createdAt: row.createdAt, usageCount: 0 };
+  update(table: string, id: string, row: Record<string, any>) {
+    const keys = Object.keys(row);
+    if (keys.length)
+      this.context.raw
+        .prepare(
+          `UPDATE ${table} SET ${keys.map((k) => snake(k) + "=?").join(",")} WHERE id=?`,
+        )
+        .run(...Object.values(row), id);
   }
-
-  async updateLabel(id: string, input: UpdateLabelInput): Promise<Label> {
-    await this.requireLabel(id);
-    const values: Partial<typeof labels.$inferInsert> = {};
-    if (input.name !== undefined) {
-      values.name = input.name;
-      values.normalizedName = normalizeLabel(input.name);
-    }
-    if (input.color !== undefined) values.color = input.color;
-    if (input.icon !== undefined) {
-      try { values.icon = sanitizeLabelIcon(input.icon); } catch (error) {
-        if (error instanceof InvalidLabelIconError) throw new StoreError(400, error.message);
-        throw error;
+  require<T = any>(table: string, id: string): T {
+    const row = this.all<T>(table, "id=?", [id])[0];
+    if (!row) throw new StoreError(404, "Not found", undefined, "NOT_FOUND");
+    return row;
+  }
+  cas(row: { revision: number }, expected?: number) {
+    if (expected !== undefined && row.revision !== expected)
+      throw new StoreError(
+        409,
+        "Revision conflict",
+        { actualRevision: row.revision },
+        "REVISION_CONFLICT",
+      );
+  }
+  touch(id: string) {
+    this.context.raw
+      .prepare("UPDATE events SET revision=revision+1,updated_at=? WHERE id=?")
+      .run(now(), id);
+  }
+  write<T>(key: string | undefined, request: unknown, action: () => T): T {
+    return this.context.raw.transaction(() => {
+      const hash = createHash("sha256")
+        .update(JSON.stringify(canonical(request)))
+        .digest("hex");
+      if (key !== undefined) {
+        if (!key.trim()) throw new StoreError(400, "Empty idempotency key");
+        const receipt = this.all("operation_receipts", "operation_key=?", [
+          key,
+        ])[0];
+        if (receipt) {
+          if (receipt.requestHash !== hash)
+            throw new StoreError(
+              409,
+              "Idempotency key conflict",
+              undefined,
+              "IDEMPOTENCY_CONFLICT",
+            );
+          return JSON.parse(receipt.responseJson) as T;
+        }
       }
-    }
-    try {
-      await this.context.db.update(labels).set(values).where(eq(labels.id, id));
-    } catch {
-      throw new StoreError(409, '同名标签已存在');
-    }
-    const result = (await this.listLabels()).find((label) => label.id === id);
-    if (!result) throw new StoreError(404, '标签不存在');
-    return result;
+      const result = action();
+      if (key)
+        this.insert("operation_receipts", {
+          operationKey: key,
+          requestHash: hash,
+          responseJson: JSON.stringify(result),
+          createdAt: now(),
+        });
+      return result;
+    })();
   }
-
-  async deleteLabel(id: string): Promise<void> {
-    await this.requireLabel(id);
-    await this.context.db.delete(labels).where(eq(labels.id, id));
+  replay<T>(
+    key: string | undefined,
+    request: unknown,
+  ): { found: false } | { found: true; value: T } {
+    if (key === undefined) return { found: false };
+    if (!key.trim()) throw new StoreError(400, "Empty idempotency key");
+    const receipt = this.all("operation_receipts", "operation_key=?", [key])[0];
+    if (!receipt) return { found: false };
+    const hash = createHash("sha256")
+      .update(JSON.stringify(canonical(request)))
+      .digest("hex");
+    if (hash !== receipt.requestHash)
+      throw new StoreError(
+        409,
+        "Idempotency key conflict",
+        undefined,
+        "IDEMPOTENCY_CONFLICT",
+      );
+    return { found: true, value: JSON.parse(receipt.responseJson) as T };
   }
-
-  async listEvents(filters: EventFilters = {}): Promise<EventSummary[]> {
-    const [eventRows, taskRows, dependencyRows, labelRows, joinRows, commentRows] = await Promise.all([
-      this.context.db.select().from(events).orderBy(desc(events.updatedAt)),
-      this.context.db.select().from(tasks),
-      this.context.db.select().from(dependencies),
-      this.listLabels(),
-      this.context.db.select().from(eventLabels),
-      this.context.db.select().from(taskComments).orderBy(desc(taskComments.createdAt))
-    ]);
-    const latestCommentsByTask = new Map<string, { taskId: string; content: string; createdAt: string }[]>();
-    for (const comment of commentRows) {
-      const comments = latestCommentsByTask.get(comment.taskId) ?? [];
-      if (comments.length < 3) comments.push({ taskId: comment.taskId, content: comment.content, createdAt: comment.createdAt });
-      latestCommentsByTask.set(comment.taskId, comments);
+  tasks(eventId?: string): C.Task[] {
+    return this.all<C.TaskRecord>(
+      "tasks",
+      eventId ? "event_id=?" : "1",
+      eventId ? [eventId] : [],
+    ).map((t) => {
+      const l = this.all("task_layouts", "task_id=?", [t.id])[0];
+      return { ...t, positionX: l.x, positionY: l.y };
+    });
+  }
+  task(id: string) {
+    const t = this.require<C.TaskRecord>("tasks", id);
+    const layout = this.all<C.TaskLayout>("task_layouts", "task_id=?", [
+      id,
+    ])[0]!;
+    return { ...t, positionX: layout.x, positionY: layout.y };
+  }
+  summary(id: string, preview = false): C.EventSummary {
+    const e = this.require<C.EventRecord>("events", id),
+      tasks = this.tasks(id),
+      items = this.all<C.FocusItem>(
+        "focus_items",
+        "event_id=? OR task_id IN (SELECT id FROM tasks WHERE event_id=?)",
+        [id, id],
+      );
+    return {
+      ...e,
+      ...calculateEventExecution(e.kind, tasks),
+      labels: this.listLabels().filter(
+        (l) =>
+          this.all("event_labels", "event_id=? AND label_id=?", [id, l.id])
+            .length,
+      ),
+      isFocused: items.length > 0,
+      isEventFocused: items.some((i) => i.eventId === id),
+      focusedTaskIds: items.flatMap((i) => (i.taskId ? [i.taskId] : [])),
+      previewTasks: preview ? tasks.slice(0, 20) : [],
+      previewDependencies: preview
+        ? this.all<C.Dependency>(
+            "dependencies",
+            "retired_at IS NULL AND source_task_id IN (SELECT id FROM tasks WHERE event_id=?) AND target_task_id IN (SELECT id FROM tasks WHERE event_id=?)",
+            [id, id],
+          ).filter(
+            (d) =>
+              tasks.slice(0, 20).some((t) => t.id === d.sourceTaskId) &&
+              tasks.slice(0, 20).some((t) => t.id === d.targetTaskId),
+          )
+        : [],
+      previewFocusTaskId: preview
+        ? (items.find((i) => i.taskId)?.taskId ?? null)
+        : null,
+      previewLatestComments: preview
+        ? this.commentsFor("event", id).slice(-3)
+        : [],
+    };
+  }
+  getEvent(id: string): C.EventGraph {
+    const tasks = this.tasks(id);
+    return {
+      ...this.summary(id),
+      tasks,
+      dependencies: this.all<C.Dependency>(
+        "dependencies",
+        "source_task_id IN (SELECT id FROM tasks WHERE event_id=?) OR target_task_id IN (SELECT id FROM tasks WHERE event_id=?)",
+        [id, id],
+      ),
+      eventComments: this.commentsFor("event", id),
+      relations: this.all<C.EventRelation>(
+        "event_relations",
+        "source_event_id=? OR target_event_id=? OR target_task_id IN (SELECT id FROM tasks WHERE event_id=?)",
+        [id, id, id],
+      ).map((r) => this.hydrate(r, id)),
+    };
+  }
+  listEvents(input: C.ListEventsQuery = {}) {
+    const q = C.listEventsQuerySchema.parse(input);
+    const clauses = ["id > ?"],
+      args: unknown[] = [q.cursor ?? ""];
+    for (const key of ["kind", "priority"] as const)
+      if (q[key]) {
+        clauses.push(`${key}=?`);
+        args.push(q[key]);
+      }
+    if (q.archived !== undefined)
+      clauses.push(`archived_at IS ${q.archived ? "NOT " : ""}NULL`);
+    if (q.search) {
+      clauses.push("(title LIKE ? OR description LIKE ?)");
+      args.push("%" + q.search + "%", "%" + q.search + "%");
     }
-    const search = filters.search?.trim().toLocaleLowerCase();
-    const activeEventIds = filters.active
-      ? new Set(taskRows.filter((task) => task.status === 'in_progress' || task.status === 'paused').map((task) => task.eventId))
-      : null;
-    const result = eventRows.map((event) => {
-      const eventTasks = taskRows.filter((task) => task.eventId === event.id) as Task[];
-      const eventDependencies = dependencyRows.filter((dependency) => dependency.eventId === event.id) as Dependency[];
-      const ids = new Set(joinRows.filter((joinRow) => joinRow.eventId === event.id).map((joinRow) => joinRow.labelId));
-      const eventLabelRows = labelRows.filter((label) => ids.has(label.id));
-      const status = calculateEventStatus(eventTasks);
-      const progress = getProgress(eventTasks);
-      const activeCounts = getActiveTaskCounts(eventTasks);
-      const previewFocus = selectPreviewFocusTask(eventTasks, eventDependencies);
-      const previewIds = filters.preview === 'full'
-        ? new Set(eventTasks.map((task) => task.id))
-        : selectPreviewTaskIds(eventTasks, eventDependencies);
+    if (q.labelId) {
+      clauses.push(
+        "id IN (SELECT event_id FROM event_labels WHERE label_id=?)",
+      );
+      args.push(q.labelId);
+    }
+    const results: C.EventSummary[] = [];
+    const rows = this.context.raw
+      .prepare(
+        `SELECT id FROM events WHERE ${clauses.join(" AND ")} ORDER BY id`,
+      )
+      .iterate(...args) as Iterable<{ id: string }>;
+    for (const row of rows) {
+      const e = this.summary(row.id, q.preview);
+      if (
+        (q.focused !== undefined && e.isFocused !== q.focused) ||
+        (q.active !== undefined &&
+          (e.activityState === "active") !== q.active) ||
+        (q.activityState && e.activityState !== q.activityState) ||
+        (q.projectExecutionStatus &&
+          e.projectExecutionStatus !== q.projectExecutionStatus)
+      )
+        continue;
+      results.push(e);
+      if (results.length > q.limit) break;
+    }
+    const more = results.length > q.limit;
+    return {
+      events: results.slice(0, q.limit),
+      cursor: more ? results[q.limit - 1]!.id : null,
+    };
+  }
+  createEvent(input: C.CreateEventInput) {
+    const p = C.createEventInputSchema.parse(input),
+      at = now(),
+      id = randomUUID();
+    this.insert("events", {
+      id,
+      title: p.title,
+      description: p.description,
+      kind: p.kind,
+      priority: p.priority,
+      summary: p.summary,
+      archivedAt: null,
+      createdAt: at,
+      updatedAt: at,
+      revision: 1,
+    });
+    for (const labelId of p.labelIds)
+      this.insert("event_labels", { eventId: id, labelId });
+    return this.getEvent(id);
+  }
+  updateEvent(id: string, input: C.UpdateEventInput) {
+    const p = C.updateEventInputSchema.parse(input),
+      e = this.require<C.EventRecord>("events", id);
+    this.cas(e, p.expectedRevision);
+    const { expectedRevision: _, labelIds, archived, ...values } = p;
+    void _;
+    this.update("events", id, {
+      ...values,
+      ...(archived === undefined
+        ? {}
+        : { archivedAt: archived ? now() : null }),
+      revision: e.revision + 1,
+      updatedAt: now(),
+    });
+    if (labelIds) {
+      this.context.raw
+        .prepare("DELETE FROM event_labels WHERE event_id=?")
+        .run(id);
+      for (const labelId of labelIds)
+        this.insert("event_labels", { eventId: id, labelId });
+    }
+    if (archived) this.removeFocus({ eventId: id, scope: "all" });
+    return this.getEvent(id);
+  }
+  setArchived(id: string, archived: boolean, input: C.UpdateEventInput = {}) {
+    return this.updateEvent(id, { ...input, archived });
+  }
+  createTask(eventId: string, input: C.CreateTaskInput) {
+    const p = C.createTaskInputSchema.parse(input),
+      e = this.require<C.EventRecord>("events", eventId);
+    this.cas(e, p.expectedRevision);
+    if (e.archivedAt)
+      throw new StoreError(409, "Archived event", undefined, "ARCHIVED_ENTITY");
+    const id = randomUUID(),
+      at = now();
+    this.insert("tasks", {
+      id,
+      eventId,
+      title: p.title,
+      description: p.description,
+      status: "not_started",
+      archivedAt: null,
+      createdAt: at,
+      updatedAt: at,
+      statusChangedAt: at,
+      revision: 1,
+    });
+    this.insert("task_layouts", { taskId: id, x: p.positionX, y: p.positionY });
+    this.touch(eventId);
+    return this.task(id);
+  }
+  updateTask(id: string, input: C.UpdateTaskInput) {
+    const p = C.updateTaskInputSchema.parse(input),
+      t = this.task(id);
+    this.cas(t, p.expectedRevision);
+    const { expectedRevision: _, ...values } = p;
+    void _;
+    this.update("tasks", id, {
+      ...values,
+      revision: t.revision + 1,
+      updatedAt: now(),
+    });
+    this.touch(t.eventId);
+    return this.task(id);
+  }
+  archiveTask(id: string, input: C.ArchiveTaskInput) {
+    const p = C.archiveTaskInputSchema.parse(input),
+      t = this.task(id);
+    this.cas(t, p.expectedRevision);
+    if (p.archived) {
+      for (const d of this.all<C.Dependency>(
+        "dependencies",
+        "retired_at IS NULL AND (source_task_id=? OR target_task_id=?)",
+        [id, id],
+      ))
+        this.retireDependency(d.id, { retirementReason: "Task archived" });
+      this.removeFocus({ target: { type: "task", taskId: id } });
+    }
+    this.update("tasks", id, {
+      archivedAt: p.archived ? now() : null,
+      revision: t.revision + 1,
+      updatedAt: now(),
+    });
+    this.touch(t.eventId);
+    return this.task(id);
+  }
+  transitionTask(id: string, input: C.TransitionTaskInput) {
+    const p = C.transitionTaskInputSchema.parse(input),
+      t = this.task(id);
+    this.cas(t, p.expectedRevision);
+    const deps = this.all<C.Dependency>("dependencies"),
+      tasks = this.tasks();
+    const check = validateTaskTransition(
+      t,
+      p.toStatus,
+      tasks,
+      deps,
+      p.confirmSoftDependencies,
+    );
+    if (check.noOp)
+      return { task: t, focusRemoved: false, suggestedNextTasks: [] };
+    const at = now();
+    this.update("tasks", id, {
+      status: p.toStatus,
+      updatedAt: at,
+      statusChangedAt: at,
+      revision: t.revision + 1,
+    });
+    this.insert("task_state_changes", {
+      id: randomUUID(),
+      taskId: id,
+      fromStatus: t.status,
+      toStatus: p.toStatus,
+      comment: p.comment || null,
+      changedAt: at,
+      eventIdAtRecord: t.eventId,
+    });
+    let focusRemoved = false;
+    if (p.toStatus === "completed")
+      focusRemoved =
+        this.context.raw
+          .prepare("DELETE FROM focus_items WHERE task_id=?")
+          .run(id).changes > 0;
+    this.touch(t.eventId);
+    return {
+      task: this.task(id),
+      focusRemoved,
+      suggestedNextTasks:
+        p.toStatus === "completed"
+          ? tasks.filter(
+              (t) =>
+                !t.archivedAt &&
+                t.status !== "completed" &&
+                deps.some(
+                  (d) =>
+                    !d.retiredAt &&
+                    d.sourceTaskId === id &&
+                    d.targetTaskId === t.id,
+                ),
+            )
+          : [],
+    };
+  }
+  updateLayout(eventId: string, input: C.UpdateLayoutInput) {
+    for (const l of C.updateLayoutInputSchema.parse(input).positions) {
+      if (this.task(l.taskId).eventId !== eventId)
+        throw new StoreError(400, "Task outside event");
+      this.context.raw
+        .prepare("UPDATE task_layouts SET x=?,y=? WHERE task_id=?")
+        .run(l.x, l.y, l.taskId);
+    }
+  }
+  createDependency(eventId: string, input: C.CreateDependencyInput) {
+    const p = C.createDependencyInputSchema.parse(input);
+    this.cas(this.require("events", eventId), p.expectedRevision);
+    const a = this.task(p.sourceTaskId),
+      b = this.task(p.targetTaskId);
+    if (
+      a.eventId !== eventId ||
+      b.eventId !== eventId ||
+      a.archivedAt ||
+      b.archivedAt
+    )
+      throw new StoreError(400, "Invalid dependency endpoints");
+    const d = {
+      id: randomUUID(),
+      sourceTaskId: a.id,
+      targetTaskId: b.id,
+      createdAt: now(),
+      retiredAt: null,
+      retirementReason: null,
+    };
+    if (
+      detectCycle(
+        this.tasks(eventId).map((t) => t.id),
+        [...this.all<C.Dependency>("dependencies"), d],
+      )
+    )
+      throw new StoreError(
+        409,
+        "Dependency cycle",
+        undefined,
+        "CYCLE_DETECTED",
+      );
+    this.insert("dependencies", d);
+    this.touch(eventId);
+    return d;
+  }
+  retireDependency(id: string, input: C.RetireDependencyInput) {
+    const p = C.retireDependencyInputSchema.parse(input),
+      d = this.require<C.Dependency>("dependencies", id),
+      t = this.task(d.sourceTaskId);
+    this.cas(this.require("events", t.eventId), p.expectedRevision);
+    if (!d.retiredAt) {
+      this.update("dependencies", id, {
+        retiredAt: now(),
+        retirementReason: p.retirementReason,
+      });
+      this.touch(t.eventId);
+    }
+    return this.require<C.Dependency>("dependencies", id);
+  }
+  createSuccessorTask(id: string, input: C.CreateTaskInput) {
+    const source = this.task(id),
+      task = this.createTask(source.eventId, input);
+    return {
+      task,
+      dependency: this.createDependency(source.eventId, {
+        sourceTaskId: id,
+        targetTaskId: task.id,
+      }),
+    };
+  }
+  commentsFor(type: "event" | "task", id: string): C.Comment[] {
+    this.require(type === "event" ? "events" : "tasks", id);
+    return this.all<C.Comment>("comments", `${type}_id=?`, [id]).sort(
+      (a, b) =>
+        a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+    );
+  }
+  createComment(input: C.CreateCommentInput) {
+    const p = C.createCommentInputSchema.parse(input);
+    const eventIdAtRecord = p.taskId ? this.task(p.taskId).eventId : null;
+    if (p.eventId) this.require("events", p.eventId);
+    return this.insert("comments", {
+      id: randomUUID(),
+      eventId: p.eventId ?? null,
+      taskId: p.taskId ?? null,
+      kind: p.kind,
+      content: p.content,
+      createdAt: now(),
+      eventIdAtRecord,
+    }) as C.Comment;
+  }
+  getTaskHistory(id: string) {
+    this.task(id);
+    return this.all<C.StateChange>("task_state_changes", "task_id=?", [id]);
+  }
+  getTask(id: string): C.TaskDetail {
+    const task = this.task(id);
+    return {
+      task,
+      event: this.summary(task.eventId),
+      comments: this.commentsFor("task", id),
+      stateChanges: this.getTaskHistory(id),
+      moves: this.all<C.TaskMove>("task_moves", "task_id=?", [id]),
+    };
+  }
+  focusWorkspace(): C.FocusWorkspace {
+    const events = this.all<C.EventRecord>("events"),
+      tasks = this.tasks(),
+      items = this.all<C.FocusItem>("focus_items"),
+      groups = collectFocusWorkspace(events, tasks, items),
+      deps = this.all<C.Dependency>("dependencies");
+    const enrich = (group: (typeof groups.groups)[number]) => ({
+      event: this.summary(group.event.id),
+      tasks: group.tasks,
+      focusItems: group.focusItems,
+      latestComments: this.all<C.Comment>(
+        "comments",
+        "event_id=? OR task_id IN (SELECT id FROM tasks WHERE event_id=?)",
+        [group.event.id, group.event.id],
+      )
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, 3),
+      blockers: group.tasks
+        .map((t) => ({
+          taskId: t.id,
+          prerequisites: tasks.filter(
+            (p) =>
+              p.status !== "completed" &&
+              deps.some(
+                (d) =>
+                  !d.retiredAt &&
+                  d.targetTaskId === t.id &&
+                  d.sourceTaskId === p.id,
+              ),
+          ),
+        }))
+        .filter((b) => b.prerequisites.length),
+    });
+    const summaries = events
+      .filter((e) => !e.archivedAt)
+      .map((e) => this.summary(e.id));
+    const inbox = events.find((e) => e.title === "Inbox" && !e.archivedAt);
+    return {
+      projects: groups.projects.map(enrich),
+      domainsAndCollections: groups.domainsAndCollections.map(enrich),
+      practices: groups.practices.map(enrich),
+      inboxEventId: inbox?.id ?? null,
+      inboxPendingCount: tasks.filter(
+        (t) =>
+          t.eventId === inbox?.id && !t.archivedAt && t.status !== "completed",
+      ).length,
+      stalledProjectCount: summaries.filter(
+        (e) => e.projectExecutionStatus === "stalled",
+      ).length,
+      readyToArchiveProjectCount: summaries.filter(
+        (e) => e.projectExecutionStatus === "completed",
+      ).length,
+      activeUnfocusedCount: summaries.filter(
+        (e) => e.activityState === "active" && !e.isFocused,
+      ).length,
+    };
+  }
+  setFocus(input: C.SetFocusInput) {
+    const p = C.setFocusInputSchema.parse(input);
+    if (!p.focused) {
+      const r = this.removeFocus({ target: p.target });
+      return { workspace: r.workspace, changed: r.removedCount > 0 };
+    }
+    const eventId = p.target.type === "event" ? p.target.eventId : null,
+      taskId = p.target.type === "task" ? p.target.taskId : null;
+    const t = taskId ? this.task(taskId) : null,
+      e = this.require<C.EventRecord>("events", eventId ?? t!.eventId);
+    if (e.archivedAt || t?.archivedAt)
+      throw new StoreError(
+        409,
+        "Archived focus target",
+        undefined,
+        "ARCHIVED_ENTITY",
+      );
+    const existing = this.all(
+      "focus_items",
+      eventId ? "event_id=?" : "task_id=?",
+      [eventId ?? taskId],
+    );
+    if (!existing.length)
+      this.insert("focus_items", {
+        id: randomUUID(),
+        eventId,
+        taskId,
+        createdAt: now(),
+      });
+    return { workspace: this.focusWorkspace(), changed: !existing.length };
+  }
+  removeFocus(input: C.RemoveFocusInput) {
+    const p = C.removeFocusInputSchema.parse(input);
+    let removedCount: number;
+    if ("scope" in p)
+      removedCount = this.context.raw
+        .prepare(
+          "DELETE FROM focus_items WHERE event_id=? OR task_id IN (SELECT id FROM tasks WHERE event_id=?)",
+        )
+        .run(p.eventId, p.eventId).changes;
+    else
+      removedCount = this.context.raw
+        .prepare(
+          `DELETE FROM focus_items WHERE ${p.target.type === "event" ? "event_id" : "task_id"}=?`,
+        )
+        .run(
+          p.target.type === "event" ? p.target.eventId : p.target.taskId,
+        ).changes;
+    return { workspace: this.focusWorkspace(), removedCount };
+  }
+  hydrate(r: C.EventRelation, eventId?: string): C.HydratedEventRelation {
+    const source = this.require<C.EventRecord>("events", r.sourceEventId),
+      target = r.targetEventId
+        ? this.require<C.EventRecord>("events", r.targetEventId)
+        : null,
+      task = r.targetTaskId ? this.task(r.targetTaskId) : null;
+    return {
+      ...r,
+      ...(eventId
+        ? {
+            direction:
+              r.sourceEventId === eventId
+                ? ("outgoing" as const)
+                : ("incoming" as const),
+          }
+        : {}),
+      sourceEventTitle: source.title,
+      targetEvent: target,
+      targetTask: task
+        ? {
+            ...task,
+            eventTitle: this.require<C.EventRecord>("events", task.eventId)
+              .title,
+          }
+        : null,
+    };
+  }
+  setRelation(input: C.SetRelationInput) {
+    const p = C.setRelationInputSchema.parse(input);
+    const old = this.all<C.EventRelation>(
+      "event_relations",
+      "source_event_id=? AND kind=? AND target_event_id IS ? AND target_task_id IS ?",
+      [
+        p.sourceEventId,
+        p.kind,
+        p.targetEventId ?? null,
+        p.targetTaskId ?? null,
+      ],
+    )[0];
+    if (old) return this.hydrate(old);
+    const row = {
+      ...p,
+      id: randomUUID(),
+      targetEventId: p.targetEventId ?? null,
+      targetTaskId: p.targetTaskId ?? null,
+      createdAt: now(),
+    } as C.EventRelation;
+    this.insert("event_relations", row);
+    return this.hydrate(row);
+  }
+  listLabels(): C.Label[] {
+    return this.all("labels").map(({ normalizedName: _, ...l }) => {
+      void _;
       return {
-        ...event,
-        status,
-        ...progress,
-        ...activeCounts,
-        labels: eventLabelRows,
-        previewFocusTaskId: previewFocus?.id ?? null,
-        previewTasks: eventTasks.filter((task) => previewIds.has(task.id)),
-        previewDependencies: eventDependencies.filter((edge) => previewIds.has(edge.sourceTaskId) && previewIds.has(edge.targetTaskId)),
-        previewLatestComments: filters.preview === 'full' ? [] : eventTasks
-          .filter((task) => previewIds.has(task.id))
-          .flatMap((task) => latestCommentsByTask.get(task.id) ?? [])
-      } satisfies EventSummary;
-    });
-    const filtered = result.filter((event) => {
-      if (filters.active && (event.archivedAt !== null || !activeEventIds?.has(event.id))) return false;
-      if (filters.archived !== undefined && (event.archivedAt !== null) !== filters.archived) return false;
-      if (filters.status && event.status !== filters.status) return false;
-      if (filters.priority && event.priority !== filters.priority) return false;
-      if (filters.labelId && !event.labels.some((label) => label.id === filters.labelId)) return false;
-      if (search) {
-        const haystack = `${event.title} ${event.description} ${event.labels.map((label) => label.name).join(' ')}`.toLocaleLowerCase();
-        if (!haystack.includes(search)) return false;
-      }
-      return true;
-    });
-    if (filters.active) {
-      filtered.sort(compareActiveEvents);
-    }
-    return filtered;
-  }
-
-  async getEvent(id: string): Promise<EventGraph> {
-    const event = await this.requireEvent(id);
-    const summaries = await this.listEvents();
-    const summary = summaries.find((item) => item.id === id);
-    if (!summary) throw new StoreError(404, '事件不存在');
-    const [eventTasks, eventDependencies] = await Promise.all([
-      this.context.db.select().from(tasks).where(eq(tasks.eventId, id)).orderBy(asc(tasks.createdAt)),
-      this.context.db.select().from(dependencies).where(eq(dependencies.eventId, id)).orderBy(asc(dependencies.createdAt))
-    ]);
-    return { ...summary, ...event, tasks: eventTasks as Task[], dependencies: eventDependencies as Dependency[] };
-  }
-
-  async createEvent(input: CreateEventInput): Promise<EventGraph> {
-    const labelIds = input.labelIds ?? [];
-    await this.validateLabelIds(labelIds);
-    const timestamp = now();
-    const id = crypto.randomUUID();
-    const priority: EventPriority = input.priority ?? 'medium';
-    this.context.db.transaction((tx) => {
-      tx.insert(events).values({ id, title: input.title, description: input.description ?? '', priority, archivedAt: null, createdAt: timestamp, updatedAt: timestamp }).run();
-      if (labelIds.length > 0) tx.insert(eventLabels).values(labelIds.map((labelId) => ({ eventId: id, labelId }))).run();
-    });
-    return this.getEvent(id);
-  }
-
-  async copyEvent(sourceEventId: string, input: CopyEventInput): Promise<EventGraph> {
-    const sourceEvent = await this.requireEvent(sourceEventId);
-    const [sourceTasks, sourceDependencies, sourceLabels] = await Promise.all([
-      this.context.db.select().from(tasks).where(eq(tasks.eventId, sourceEventId)).orderBy(asc(tasks.createdAt)),
-      this.context.db.select().from(dependencies).where(eq(dependencies.eventId, sourceEventId)).orderBy(asc(dependencies.createdAt)),
-      this.context.db.select().from(eventLabels).where(eq(eventLabels.eventId, sourceEventId))
-    ]);
-    const sourceTaskIds = sourceTasks.map((task) => task.id);
-    const [sourceChanges, sourceComments] = input.mode === 'deep' && sourceTaskIds.length > 0
-      ? await Promise.all([
-          this.context.db.select().from(stateChanges).where(inArray(stateChanges.taskId, sourceTaskIds)),
-          this.context.db.select().from(taskComments).where(inArray(taskComments.taskId, sourceTaskIds))
-        ])
-      : [[], []];
-
-    const timestamp = now();
-    const eventId = crypto.randomUUID();
-    const taskIds = new Map(sourceTasks.map((task) => [task.id, crypto.randomUUID()]));
-    const copiedTasks = sourceTasks.map((task) => ({
-      ...task,
-      id: taskIds.get(task.id)!,
-      eventId,
-      status: input.mode === 'deep' ? task.status : 'not_started' as const,
-      createdAt: input.mode === 'deep' ? task.createdAt : timestamp,
-      updatedAt: input.mode === 'deep' ? task.updatedAt : timestamp,
-      statusChangedAt: input.mode === 'deep' ? task.statusChangedAt : timestamp
-    }));
-    const copiedDependencies = sourceDependencies.map((dependency) => ({
-      ...dependency,
-      id: crypto.randomUUID(),
-      eventId,
-      sourceTaskId: taskIds.get(dependency.sourceTaskId)!,
-      targetTaskId: taskIds.get(dependency.targetTaskId)!,
-      createdAt: input.mode === 'deep' ? dependency.createdAt : timestamp
-    }));
-    const copiedChanges = sourceChanges.map((change) => ({
-      ...change,
-      id: crypto.randomUUID(),
-      taskId: taskIds.get(change.taskId)!
-    }));
-    const copiedComments = sourceComments.map((comment) => ({
-      ...comment,
-      id: crypto.randomUUID(),
-      taskId: taskIds.get(comment.taskId)!
-    }));
-
-    this.context.db.transaction((tx) => {
-      tx.insert(events).values({
-        id: eventId,
-        title: input.title,
-        description: sourceEvent.description,
-        priority: sourceEvent.priority,
-        archivedAt: null,
-        createdAt: timestamp,
-        updatedAt: timestamp
-      }).run();
-      if (sourceLabels.length > 0) {
-        tx.insert(eventLabels).values(sourceLabels.map((row) => ({ eventId, labelId: row.labelId }))).run();
-      }
-      if (copiedTasks.length > 0) tx.insert(tasks).values(copiedTasks).run();
-      if (copiedDependencies.length > 0) tx.insert(dependencies).values(copiedDependencies).run();
-      if (copiedChanges.length > 0) tx.insert(stateChanges).values(copiedChanges).run();
-      if (copiedComments.length > 0) tx.insert(taskComments).values(copiedComments).run();
-    });
-    return this.getEvent(eventId);
-  }
-
-  async updateEvent(id: string, input: UpdateEventInput): Promise<EventGraph> {
-    await this.requireEditableEvent(id);
-    if (input.labelIds) await this.validateLabelIds(input.labelIds);
-    const values: Partial<typeof events.$inferInsert> = { updatedAt: now() };
-    if (input.title !== undefined) values.title = input.title;
-    if (input.description !== undefined) values.description = input.description;
-    if (input.priority !== undefined) values.priority = input.priority;
-    this.context.db.transaction((tx) => {
-      tx.update(events).set(values).where(eq(events.id, id)).run();
-      if (input.labelIds) {
-        tx.delete(eventLabels).where(eq(eventLabels.eventId, id)).run();
-        if (input.labelIds.length > 0) tx.insert(eventLabels).values(input.labelIds.map((labelId) => ({ eventId: id, labelId }))).run();
-      }
-    });
-    return this.getEvent(id);
-  }
-
-  async setArchived(id: string, archived: boolean): Promise<EventGraph> {
-    await this.requireEvent(id);
-    const timestamp = now();
-    await this.context.db.update(events).set({ archivedAt: archived ? timestamp : null, updatedAt: timestamp }).where(eq(events.id, id));
-    return this.getEvent(id);
-  }
-
-  async deleteArchivedEvent(id: string): Promise<void> {
-    const event = await this.requireEvent(id);
-    if (!event.archivedAt) throw new StoreError(409, '只有归档事件可以永久删除');
-    await this.context.db.delete(events).where(eq(events.id, id));
-  }
-
-  async createTask(eventId: string, input: CreateTaskInput): Promise<Task> {
-    await this.requireEditableEvent(eventId);
-    const timestamp = now();
-    const row: Task = {
-      id: crypto.randomUUID(), eventId, title: input.title, description: input.description,
-      status: 'not_started', positionX: input.positionX, positionY: input.positionY,
-      createdAt: timestamp, updatedAt: timestamp, statusChangedAt: timestamp
-    };
-    this.context.db.transaction((tx) => {
-      tx.insert(tasks).values(row).run();
-      tx.update(events).set({ updatedAt: timestamp }).where(eq(events.id, eventId)).run();
-    });
-    return row;
-  }
-
-  async createSuccessorTask(sourceTaskId: string, input: CreateTaskInput): Promise<{ task: Task; dependency: Dependency }> {
-    const source = await this.requireTask(sourceTaskId);
-    await this.requireEditableEvent(source.eventId);
-    const timestamp = now();
-    const task: Task = {
-      id: crypto.randomUUID(), eventId: source.eventId, title: input.title, description: input.description,
-      status: 'not_started', positionX: input.positionX, positionY: input.positionY,
-      createdAt: timestamp, updatedAt: timestamp, statusChangedAt: timestamp
-    };
-    const dependency: Dependency = {
-      id: crypto.randomUUID(), eventId: source.eventId, sourceTaskId, targetTaskId: task.id, createdAt: timestamp
-    };
-    this.context.db.transaction((tx) => {
-      tx.insert(tasks).values(task).run();
-      tx.insert(dependencies).values(dependency).run();
-      tx.update(events).set({ updatedAt: timestamp }).where(eq(events.id, source.eventId)).run();
-    });
-    return { task, dependency };
-  }
-
-  async updateTask(taskId: string, input: UpdateTaskInput): Promise<Task> {
-    const task = await this.requireTask(taskId);
-    await this.requireEditableEvent(task.eventId);
-    const timestamp = now();
-    const values: Partial<typeof tasks.$inferInsert> = { updatedAt: timestamp };
-    if (input.title !== undefined) values.title = input.title;
-    if (input.description !== undefined) values.description = input.description;
-    this.context.db.transaction((tx) => {
-      tx.update(tasks).set(values).where(eq(tasks.id, taskId)).run();
-      tx.update(events).set({ updatedAt: timestamp }).where(eq(events.id, task.eventId)).run();
-    });
-    return this.requireTask(taskId);
-  }
-
-  async updateLayout(eventId: string, input: UpdateLayoutInput): Promise<void> {
-    await this.requireEditableEvent(eventId);
-    const eventTasks = await this.context.db.select({ id: tasks.id }).from(tasks).where(eq(tasks.eventId, eventId));
-    const taskIds = new Set(eventTasks.map((task) => task.id));
-    if (input.positions.some((position) => !taskIds.has(position.taskId))) throw new StoreError(400, '布局包含其他事件的任务');
-    const timestamp = now();
-    this.context.db.transaction((tx) => {
-      for (const position of input.positions) {
-        tx.update(tasks).set({ positionX: position.positionX, positionY: position.positionY, updatedAt: timestamp }).where(eq(tasks.id, position.taskId)).run();
-      }
-      tx.update(events).set({ updatedAt: timestamp }).where(eq(events.id, eventId)).run();
+        ...l,
+        usageCount: this.all("event_labels", "label_id=?", [l.id]).length,
+      } as C.Label;
     });
   }
-
-  async deleteTask(taskId: string): Promise<void> {
-    const task = await this.requireTask(taskId);
-    await this.requireEditableEvent(task.eventId);
-    const timestamp = now();
-    this.context.db.transaction((tx) => {
-      tx.delete(tasks).where(eq(tasks.id, taskId)).run();
-      tx.update(events).set({ updatedAt: timestamp }).where(eq(events.id, task.eventId)).run();
+  createLabel(input: C.CreateLabelInput) {
+    const p = C.createLabelInputSchema.parse(input),
+      id = randomUUID();
+    this.insert("labels", {
+      id,
+      name: p.name,
+      normalizedName: p.name.trim().toLowerCase(),
+      color: p.color,
+      icon: sanitizeLabelIcon(p.icon ?? "tag"),
+      createdAt: now(),
+    });
+    return this.listLabels().find((l) => l.id === id)!;
+  }
+  updateLabel(id: string, input: C.UpdateLabelInput) {
+    this.require("labels", id);
+    const p = C.updateLabelInputSchema.parse(input);
+    this.update("labels", id, {
+      ...p,
+      ...(p.name ? { normalizedName: p.name.trim().toLowerCase() } : {}),
+      ...(p.icon ? { icon: sanitizeLabelIcon(p.icon) } : {}),
+    });
+    return this.listLabels().find((l) => l.id === id)!;
+  }
+  deleteLabel(id: string) {
+    this.context.raw
+      .prepare("DELETE FROM event_labels WHERE label_id=?")
+      .run(id);
+    this.delete("labels", id);
+  }
+  movePreview(input: C.MoveTasksPreviewInput) {
+    const p = C.moveTasksPreviewInputSchema.parse(input),
+      tasks = this.tasks();
+    return planTaskMove(p, {
+      source: this.require("events", p.sourceEventId),
+      target: this.require("events", p.targetEventId),
+      tasks,
+      dependencies: this.all<C.Dependency>("dependencies"),
+      canvas: tasks.map((t) => ({
+        taskId: t.id,
+        x: t.positionX,
+        y: t.positionY,
+        // The frozen Web canvas uses fixed 180 x 90 nodes (taskNodeGeometry).
+        width: 180,
+        height: 90,
+      })),
     });
   }
-
-  async transitionTask(taskId: string, toStatus: TaskStatus, confirmSoftDependencies: boolean, comment = ''): Promise<{ task: Task; unmetDependencies: Task[] }> {
-    const task = await this.requireTask(taskId);
-    await this.requireEditableEvent(task.eventId);
-    if (!canTransition(task.status, toStatus)) throw new StoreError(409, `不能从 ${task.status} 切换到 ${toStatus}`);
-    const unmetDependencies = toStatus === 'in_progress' ? await this.getUnmetDependencies(task) : [];
-    if (unmetDependencies.length > 0 && !confirmSoftDependencies) {
-      throw new StoreError(409, '前置任务尚未完成', { code: 'SOFT_DEPENDENCY_CONFIRMATION', tasks: unmetDependencies });
-    }
-    const timestamp = now();
-    this.context.db.transaction((tx) => {
-      tx.update(tasks).set({ status: toStatus, updatedAt: timestamp, statusChangedAt: timestamp }).where(eq(tasks.id, taskId)).run();
-      tx.insert(stateChanges).values({ id: crypto.randomUUID(), taskId, fromStatus: task.status, toStatus, comment: comment.trim() || null, changedAt: timestamp }).run();
-      tx.update(events).set({ updatedAt: timestamp }).where(eq(events.id, task.eventId)).run();
+  moveApply(input: C.MoveTasksApplyInput, operationKey: string | null = null) {
+    const p = C.moveTasksApplyInputSchema.parse(input),
+      plan = this.movePreview(p);
+    this.cas({ revision: plan.sourceRevision }, p.expectedSourceRevision);
+    this.cas({ revision: plan.targetRevision }, p.expectedTargetRevision);
+    if (plan.planHash !== p.planHash)
+      throw new StoreError(
+        409,
+        "Move preview is stale",
+        undefined,
+        "PLAN_HASH_MISMATCH",
+      );
+    const boundary = plan.boundaryDependencies
+      .map((b) => b.dependency.id)
+      .sort();
+    if (
+      JSON.stringify(boundary) !==
+      JSON.stringify([...p.retireDependencyIds].sort())
+    )
+      throw new StoreError(
+        409,
+        "Confirm boundary retirement",
+        { boundaryDependencyIds: boundary },
+        "BOUNDARY_DEPENDENCIES_REQUIRE_CONFIRMATION",
+      );
+    const at = now();
+    for (const id of boundary)
+      this.update("dependencies", id, {
+        retiredAt: at,
+        retirementReason: p.retirementReason,
+      });
+    // Temporarily deactivate internal edges inside the same transaction to satisfy row triggers.
+    for (const d of plan.retainedDependencies)
+      this.update("dependencies", d.id, { retiredAt: at });
+    const moves = plan.tasks.map((t) => {
+      this.update("tasks", t.id, {
+        eventId: p.targetEventId,
+        revision: t.revision + 1,
+        updatedAt: at,
+      });
+      return this.insert("task_moves", {
+        id: randomUUID(),
+        taskId: t.id,
+        fromEventId: p.sourceEventId,
+        toEventId: p.targetEventId,
+        movedAt: at,
+        operationKey,
+      }) as C.TaskMove;
     });
-    return { task: await this.requireTask(taskId), unmetDependencies };
-  }
-
-  async getTaskHistory(taskId: string): Promise<StateChange[]> {
-    await this.requireTask(taskId);
-    return this.context.db.select().from(stateChanges).where(eq(stateChanges.taskId, taskId)).orderBy(desc(stateChanges.changedAt)) as Promise<StateChange[]>;
-  }
-
-  async listTaskComments(taskId: string): Promise<TaskComment[]> {
-    await this.requireTask(taskId);
-    return this.context.db.select().from(taskComments).where(eq(taskComments.taskId, taskId)).orderBy(desc(taskComments.createdAt)) as Promise<TaskComment[]>;
-  }
-
-  async createTaskComment(taskId: string, input: CreateTaskCommentInput): Promise<TaskComment> {
-    const task = await this.requireTask(taskId);
-    await this.requireEditableEvent(task.eventId);
-    const row: TaskComment = { id: crypto.randomUUID(), taskId, content: input.content, createdAt: now() };
-    this.context.db.transaction((tx) => {
-      tx.insert(taskComments).values(row).run();
-      tx.update(events).set({ updatedAt: row.createdAt }).where(eq(events.id, task.eventId)).run();
-    });
-    return row;
-  }
-
-  async deleteTaskComment(id: string): Promise<void> {
-    const [comment] = await this.context.db.select().from(taskComments).where(eq(taskComments.id, id)).limit(1);
-    if (!comment) throw new StoreError(404, '任务评论不存在');
-    const task = await this.requireTask(comment.taskId);
-    await this.requireEditableEvent(task.eventId);
-    const timestamp = now();
-    this.context.db.transaction((tx) => {
-      tx.delete(taskComments).where(eq(taskComments.id, id)).run();
-      tx.update(events).set({ updatedAt: timestamp }).where(eq(events.id, task.eventId)).run();
-    });
-  }
-
-  async createDependency(eventId: string, input: CreateDependencyInput): Promise<Dependency> {
-    await this.requireEditableEvent(eventId);
-    const [source, target] = await Promise.all([this.requireTask(input.sourceTaskId), this.requireTask(input.targetTaskId)]);
-    if (source.eventId !== eventId || target.eventId !== eventId) throw new StoreError(400, '依赖任务必须属于同一事件');
-    const eventDependencies = await this.context.db.select().from(dependencies).where(eq(dependencies.eventId, eventId));
-    if (eventDependencies.some((edge) => edge.sourceTaskId === input.sourceTaskId && edge.targetTaskId === input.targetTaskId)) throw new StoreError(409, '依赖关系已经存在');
-    if (wouldCreateCycle(eventDependencies as Dependency[], input.sourceTaskId, input.targetTaskId)) throw new StoreError(409, '依赖关系不能形成环');
-    const timestamp = now();
-    const row: Dependency = { id: crypto.randomUUID(), eventId, ...input, createdAt: timestamp };
-    this.context.db.transaction((tx) => {
-      tx.insert(dependencies).values(row).run();
-      tx.update(events).set({ updatedAt: timestamp }).where(eq(events.id, eventId)).run();
-    });
-    return row;
-  }
-
-  async deleteDependency(id: string): Promise<void> {
-    const [dependency] = await this.context.db.select().from(dependencies).where(eq(dependencies.id, id)).limit(1);
-    if (!dependency) throw new StoreError(404, '依赖关系不存在');
-    await this.requireEditableEvent(dependency.eventId);
-    const timestamp = now();
-    this.context.db.transaction((tx) => {
-      tx.delete(dependencies).where(eq(dependencies.id, id)).run();
-      tx.update(events).set({ updatedAt: timestamp }).where(eq(events.id, dependency.eventId)).run();
-    });
-  }
-
-  async exportBackup(): Promise<BackupEnvelope> {
-    const [labelRows, eventRows, joinRows, taskRows, dependencyRows, changeRows, commentRows] = await Promise.all([
-      this.context.db.select().from(labels), this.context.db.select().from(events), this.context.db.select().from(eventLabels),
-      this.context.db.select().from(tasks), this.context.db.select().from(dependencies), this.context.db.select().from(stateChanges),
-      this.context.db.select().from(taskComments)
-    ]);
+    for (const d of plan.retainedDependencies)
+      this.update("dependencies", d.id, { retiredAt: null });
+    for (const l of plan.layouts)
+      this.context.raw
+        .prepare("UPDATE task_layouts SET x=?,y=? WHERE task_id=?")
+        .run(l.x, l.y, l.taskId);
+    this.touch(p.sourceEventId);
+    this.touch(p.targetEventId);
     return {
-      schemaVersion: 3,
-      exportedAt: now(),
-      labels: labelRows.map((label) => ({ id: label.id, name: label.name, color: label.color, icon: label.icon, createdAt: label.createdAt })),
-      events: eventRows,
-      eventLabels: joinRows,
-      tasks: taskRows as Task[],
-      dependencies: dependencyRows as Dependency[],
-      stateChanges: changeRows as StateChange[],
-      taskComments: commentRows as TaskComment[]
+      tasks: plan.tasks.map((t) => this.task(t.id)),
+      moves,
+      retiredDependencies: boundary.map((id) =>
+        this.require<C.Dependency>("dependencies", id),
+      ),
+      sourceRevision: plan.sourceRevision + 1,
+      targetRevision: plan.targetRevision + 1,
+      operationKey,
     };
   }
-
-  async exportEvent(eventId: string): Promise<BackupEnvelope> {
-    const all = await this.exportBackup();
-    const event = all.events.find((item) => item.id === eventId);
-    if (!event) throw new StoreError(404, '事件不存在');
-    const eventTasks = all.tasks.filter((task) => task.eventId === eventId);
-    const taskIds = new Set(eventTasks.map((task) => task.id));
-    const joins = all.eventLabels.filter((joinRow) => joinRow.eventId === eventId);
-    const labelIds = new Set(joins.map((joinRow) => joinRow.labelId));
-    return {
-      ...all,
-      labels: all.labels.filter((label) => labelIds.has(label.id)),
-      events: [event],
-      eventLabels: joins,
-      tasks: eventTasks,
-      dependencies: all.dependencies.filter((edge) => edge.eventId === eventId),
-      stateChanges: all.stateChanges.filter((change) => taskIds.has(change.taskId)),
-      taskComments: all.taskComments.filter((comment) => taskIds.has(comment.taskId))
+  planEvent(input: C.PlanEventInput, operationKey: string | null = null) {
+    const p = C.planEventInputSchema.parse(input);
+    const build = () => {
+      const event = this.createEvent(p),
+        taskIdsByKey: Record<string, string> = {};
+      for (const t of p.tasks)
+        taskIdsByKey[t.key] = this.createTask(event.id, t).id;
+      for (const e of p.edges)
+        this.createDependency(event.id, {
+          sourceTaskId: taskIdsByKey[e.sourceKey]!,
+          targetTaskId: taskIdsByKey[e.targetKey]!,
+        });
+      for (const r of p.relations)
+        this.setRelation({ ...r, sourceEventId: event.id });
+      if (p.focus?.type === "event")
+        this.setFocus({ target: { type: "event", eventId: event.id } });
+      else if (p.focus?.type === "tasks")
+        for (const key of p.focus.taskKeys)
+          this.setFocus({
+            target: { type: "task", taskId: taskIdsByKey[key]! },
+          });
+      return {
+        dryRun: p.dryRun,
+        graph: this.getEvent(event.id),
+        taskIdsByKey,
+        operationKey,
+      };
     };
-  }
-
-  async importBackup(input: unknown): Promise<{ backupPath: string | null }> {
-    const backup = backupEnvelopeSchema.parse(input);
+    if (!p.dryRun) return build();
+    let result: ReturnType<typeof build> | undefined;
+    const rollback = {};
     try {
-      for (const label of backup.labels) label.icon = sanitizeLabelIcon(label.icon);
-    } catch (error) {
-      if (error instanceof InvalidLabelIconError) throw new StoreError(400, error.message);
-      throw error;
+      this.context.raw.transaction(() => {
+        result = build();
+        throw rollback;
+      })();
+    } catch (e) {
+      if (e !== rollback) throw e;
     }
-    this.validateBackupReferences(backup);
-    let backupPath: string | null = null;
-    if (this.backupDirectory) {
-      mkdirSync(this.backupDirectory, { recursive: true });
-      backupPath = join(this.backupDirectory, `sagnex-${new Date().toISOString().replace(/[:.]/g, '-')}.sqlite`);
-      await this.context.raw.backup(backupPath);
+    return result!;
+  }
+  copyEvent(id: string, input: C.CopyEventInput) {
+    const p = C.copyEventInputSchema.parse(input),
+      source = this.getEvent(id),
+      event = this.createEvent({
+        ...source,
+        title: p.title,
+        labelIds: source.labels.map((l) => l.id),
+      });
+    if (p.mode === "deep") {
+      const ids = new Map<string, string>();
+      for (const t of source.tasks)
+        ids.set(t.id, this.createTask(event.id, t).id);
+      for (const d of source.dependencies)
+        if (!d.retiredAt && ids.has(d.sourceTaskId) && ids.has(d.targetTaskId))
+          this.createDependency(event.id, {
+            sourceTaskId: ids.get(d.sourceTaskId)!,
+            targetTaskId: ids.get(d.targetTaskId)!,
+          });
     }
-    const replace = this.context.raw.transaction(() => {
-      this.context.raw.exec('DELETE FROM events; DELETE FROM labels;');
-      const insertLabel = this.context.raw.prepare('INSERT INTO labels (id,name,normalized_name,color,icon,created_at) VALUES (?,?,?,?,?,?)');
-      const insertEvent = this.context.raw.prepare('INSERT INTO events (id,title,description,priority,archived_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?)');
-      const insertJoin = this.context.raw.prepare('INSERT INTO event_labels (event_id,label_id) VALUES (?,?)');
-      const insertTask = this.context.raw.prepare('INSERT INTO tasks (id,event_id,title,description,status,position_x,position_y,created_at,updated_at,status_changed_at) VALUES (?,?,?,?,?,?,?,?,?,?)');
-      const insertDependency = this.context.raw.prepare('INSERT INTO dependencies (id,event_id,source_task_id,target_task_id,created_at) VALUES (?,?,?,?,?)');
-      const insertChange = this.context.raw.prepare('INSERT INTO task_state_changes (id,task_id,from_status,to_status,comment,changed_at) VALUES (?,?,?,?,?,?)');
-      const insertComment = this.context.raw.prepare('INSERT INTO task_comments (id,task_id,content,created_at) VALUES (?,?,?,?)');
-      for (const label of backup.labels) insertLabel.run(label.id, label.name, normalizeLabel(label.name), label.color, label.icon, label.createdAt);
-      for (const event of backup.events) insertEvent.run(event.id, event.title, event.description, event.priority, event.archivedAt, event.createdAt, event.updatedAt);
-      for (const joinRow of backup.eventLabels) insertJoin.run(joinRow.eventId, joinRow.labelId);
-      for (const task of backup.tasks) insertTask.run(task.id, task.eventId, task.title, task.description, task.status, task.positionX, task.positionY, task.createdAt, task.updatedAt, task.statusChangedAt);
-      for (const edge of backup.dependencies) insertDependency.run(edge.id, edge.eventId, edge.sourceTaskId, edge.targetTaskId, edge.createdAt);
-      for (const change of backup.stateChanges) insertChange.run(change.id, change.taskId, change.fromStatus, change.toStatus, change.comment, change.changedAt);
-      for (const comment of backup.taskComments) insertComment.run(comment.id, comment.taskId, comment.content, comment.createdAt);
+    return this.getEvent(event.id);
+  }
+  exportEvent(id: string): C.EventShareBundle {
+    const b = this.exportBackup(),
+      event = this.require<C.EventRecord>("events", id),
+      tasks = b.tasks.filter((t) => t.eventId === id),
+      ids = new Set(tasks.map((t) => t.id)),
+      comments = b.comments.filter(
+        (c) => c.eventId === id || ids.has(c.taskId ?? ""),
+      ),
+      taskStateChanges = b.taskStateChanges.filter((c) => ids.has(c.taskId)),
+      taskMoves = b.taskMoves.filter((m) => ids.has(m.taskId)),
+      relations = b.eventRelations.filter(
+        (r) =>
+          r.sourceEventId === id ||
+          r.targetEventId === id ||
+          ids.has(r.targetTaskId ?? ""),
+      ),
+      dependencies = b.dependencies.filter(
+        (d) => ids.has(d.sourceTaskId) || ids.has(d.targetTaskId),
+      );
+    const externalReferences: C.EventShareBundle["externalReferences"] = [];
+    const add = (type: "event" | "task" | "label", ref: string | null) => {
+      if (
+        ref &&
+        !(type === "event" && ref === id) &&
+        !(type === "task" && ids.has(ref)) &&
+        !externalReferences.some((r) => r.type === type && r.id === ref)
+      )
+        externalReferences.push({ type, id: ref });
+    };
+    for (const d of dependencies) {
+      add("task", d.sourceTaskId);
+      add("task", d.targetTaskId);
+    }
+    for (const c of [...comments, ...taskStateChanges])
+      add("event", c.eventIdAtRecord);
+    for (const m of taskMoves) {
+      add("event", m.fromEventId);
+      add("event", m.toEventId);
+    }
+    for (const r of relations) {
+      add("event", r.sourceEventId);
+      add("event", r.targetEventId);
+      add("task", r.targetTaskId);
+    }
+    for (const l of b.eventLabels.filter((l) => l.eventId === id))
+      add("label", l.labelId);
+    return {
+      bundleType: "event-share",
+      schemaVersion: 4,
+      exportedAt: now(),
+      event,
+      tasks,
+      taskLayouts: b.taskLayouts.filter((l) => ids.has(l.taskId)),
+      dependencies,
+      comments,
+      taskStateChanges,
+      taskMoves,
+      relations,
+      externalReferences,
+    };
+  }
+  delete(table: string, id: string) {
+    this.require(table, id);
+    this.context.raw.prepare(`DELETE FROM ${table} WHERE id=?`).run(id);
+  }
+  exportBackup(): C.BackupEnvelope {
+    const result: any = { schemaVersion: 4, exportedAt: now() };
+    for (const [key, table] of Object.entries(tables))
+      result[key] = this.all(table);
+    result.labels = result.labels.map(({ normalizedName: _, ...r }: any) => {
+      void _;
+      return r;
     });
-    replace();
+    return C.backupEnvelopeSchema.parse(result);
+  }
+  importBackup(input: unknown) {
+    const value =
+      (input as { schemaVersion?: number })?.schemaVersion === 3
+        ? adaptBackupV3ToV4(input)
+        : input;
+    const check = validateBackupV4Integrity(value);
+    if (!check.valid) throw new StoreError(400, "Invalid backup", check.issues);
+    const backup = C.backupEnvelopeSchema.parse(value);
+    let backupPath: string | null = null;
+    const directory = this.getBackupDirectory();
+    if (directory) {
+      mkdirSync(directory, { recursive: true });
+      backupPath = join(directory, `before-import-${randomUUID()}.json`);
+      writeFileSync(backupPath, JSON.stringify(this.exportBackup()));
+    }
+    this.context.raw.transaction(() => {
+      for (const table of [
+        "operation_receipts",
+        "event_relations",
+        "focus_items",
+        "comments",
+        "task_moves",
+        "task_state_changes",
+        "dependencies",
+        "task_layouts",
+        "event_labels",
+        "tasks",
+        "labels",
+        "events",
+      ])
+        this.context.raw.exec(`DELETE FROM ${table}`);
+      for (const key of [
+        "events",
+        "labels",
+        "eventLabels",
+        "tasks",
+        "taskLayouts",
+        "dependencies",
+        "taskStateChanges",
+        "comments",
+        "focusItems",
+        "eventRelations",
+        "taskMoves",
+        "operationReceipts",
+      ] as const)
+        for (const r of backup[key])
+          this.insert(
+            tables[key],
+            key === "labels"
+              ? {
+                  ...r,
+                  normalizedName: (r as C.Label).name.trim().toLowerCase(),
+                }
+              : r,
+          );
+    })();
     return { backupPath };
-  }
-
-  private async getUnmetDependencies(task: Task): Promise<Task[]> {
-    const incoming = await this.context.db.select().from(dependencies).where(and(eq(dependencies.eventId, task.eventId), eq(dependencies.targetTaskId, task.id)));
-    if (incoming.length === 0) return [];
-    const sourceIds = incoming.map((edge) => edge.sourceTaskId);
-    const sources = await this.context.db.select().from(tasks).where(inArray(tasks.id, sourceIds));
-    return sources.filter((source) => source.status !== 'completed') as Task[];
-  }
-
-  private validateBackupReferences(backup: BackupEnvelope): void {
-    const eventIds = new Set(backup.events.map((event) => event.id));
-    const labelIds = new Set(backup.labels.map((label) => label.id));
-    const taskIds = new Set(backup.tasks.map((task) => task.id));
-    if (backup.tasks.some((task) => !eventIds.has(task.eventId))) throw new StoreError(400, '备份中存在无效任务引用');
-    if (backup.eventLabels.some((joinRow) => !eventIds.has(joinRow.eventId) || !labelIds.has(joinRow.labelId))) throw new StoreError(400, '备份中存在无效标签引用');
-    if (backup.dependencies.some((edge) => !eventIds.has(edge.eventId) || !taskIds.has(edge.sourceTaskId) || !taskIds.has(edge.targetTaskId))) throw new StoreError(400, '备份中存在无效依赖引用');
-    if (backup.stateChanges.some((change) => !taskIds.has(change.taskId))) throw new StoreError(400, '备份中存在无效历史引用');
-    if (backup.taskComments.some((comment) => !taskIds.has(comment.taskId))) throw new StoreError(400, '备份中存在无效评论引用');
-  }
-
-  private async requireEvent(id: string): Promise<typeof events.$inferSelect> {
-    const [event] = await this.context.db.select().from(events).where(eq(events.id, id)).limit(1);
-    if (!event) throw new StoreError(404, '事件不存在');
-    return event;
-  }
-
-  private async requireEditableEvent(id: string): Promise<typeof events.$inferSelect> {
-    const event = await this.requireEvent(id);
-    if (event.archivedAt) throw new StoreError(409, '归档事件不能编辑，请先恢复');
-    return event;
-  }
-
-  private async requireTask(id: string): Promise<Task> {
-    const [task] = await this.context.db.select().from(tasks).where(eq(tasks.id, id)).limit(1);
-    if (!task) throw new StoreError(404, '任务不存在');
-    return task as Task;
-  }
-
-  private async requireLabel(id: string): Promise<typeof labels.$inferSelect> {
-    const [label] = await this.context.db.select().from(labels).where(eq(labels.id, id)).limit(1);
-    if (!label) throw new StoreError(404, '标签不存在');
-    return label;
-  }
-
-  private async validateLabelIds(ids: string[]): Promise<void> {
-    if (ids.length === 0) return;
-    const rows = await this.context.db.select({ id: labels.id }).from(labels).where(inArray(labels.id, ids));
-    if (rows.length !== new Set(ids).size) throw new StoreError(400, '包含不存在的标签');
   }
 }

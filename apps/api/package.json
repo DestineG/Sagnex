@@ -13,6 +13,7 @@
   "dependencies": {
     "@fastify/cors": "^11.1.0",
     "@sagnex/contracts": "workspace:*",
+    "@sagnex/core": "workspace:*",
     "better-sqlite3": "11.10.0",
     "drizzle-orm": "^0.44.7",
     "fast-xml-parser": "^5.10.1",

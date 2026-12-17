@@ -1,27 +1,32 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
-import { z } from 'zod';
-
-export const profileModeSchema = z.enum(['https', 'http', 'ssh-tunnel']);
-export type ProfileMode = z.infer<typeof profileModeSchema>;
-
-export const profileEntrySchema = z.object({
-  mode: profileModeSchema.optional(),
-  url: z.string().trim().min(1).optional(),
-  remoteUrl: z.string().trim().min(1).optional(),
-  sshHost: z.string().trim().min(1).optional(),
-  caCertPath: z.string().trim().min(1).optional(),
-  token: z.string().trim().min(1).optional()
-});
-
-export const cliConfigFileSchema = z.object({
-  defaultProfile: z.string().trim().min(1).default('prod'),
-  profiles: z.record(z.string(), profileEntrySchema).default({})
-});
-
-export type ProfileEntry = z.infer<typeof profileEntrySchema>;
-export type CliConfigFile = z.infer<typeof cliConfigFileSchema>;
+export type ProfileMode = 'https' | 'http' | 'ssh-tunnel';
+export interface ProfileEntry { mode?: ProfileMode; url?: string; remoteUrl?: string; sshHost?: string; caCertPath?: string; token?: string }
+export interface CliConfigFile { defaultProfile: string; profiles: Record<string, ProfileEntry> }
+function parseConfig(value: unknown): CliConfigFile {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected object');
+  const raw = value as Record<string, unknown>;
+  const defaultProfile = raw.defaultProfile ?? 'prod';
+  if (typeof defaultProfile !== 'string' || !defaultProfile.trim()) throw new Error('Invalid defaultProfile');
+  const profiles = raw.profiles ?? {};
+  if (!profiles || typeof profiles !== 'object' || Array.isArray(profiles)) throw new Error('Invalid profiles');
+  const result: Record<string, ProfileEntry> = {};
+  for (const [name, entry] of Object.entries(profiles)) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new Error('Invalid profile');
+    const normalized: Record<string, string> = {};
+    for (const key of ['mode', 'url', 'remoteUrl', 'sshHost', 'caCertPath', 'token']) {
+      const field = (entry as Record<string, unknown>)[key];
+      if (field !== undefined) {
+        if (typeof field !== 'string' || !field.trim()) throw new Error('Invalid profile field');
+        normalized[key] = field.trim();
+      }
+    }
+    if (normalized.mode && !['https', 'http', 'ssh-tunnel'].includes(normalized.mode)) throw new Error('Invalid mode');
+    result[name] = normalized as ProfileEntry;
+  }
+  return { defaultProfile: defaultProfile.trim(), profiles: result };
+}
 
 export interface CliGlobalOverrides {
   profile?: string;
@@ -96,16 +101,14 @@ export function loadConfigFile(
       'CONFIG_PARSE_ERROR'
     );
   }
-  const result = cliConfigFileSchema.safeParse(parsed);
-  if (!result.success) {
+  try { return { config: parseConfig(parsed), exists: true }; } catch (error) {
     throw new CliError(
       `配置文件格式无效 (${configPath})`,
       2,
       'CONFIG_INVALID',
-      result.error.issues
+      String(error)
     );
   }
-  return { config: result.data, exists: true };
 }
 
 export function maskToken(token: string | undefined): string | null {

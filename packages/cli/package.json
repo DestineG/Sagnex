@@ -14,7 +14,8 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@dagrejs/dagre": "^1.1.5",
+    "@sagnex/sdk": "workspace:*",
+    "@sagnex/core": "workspace:*",
     "@sagnex/contracts": "workspace:*",
     "zod": "^4.1.12"
   },

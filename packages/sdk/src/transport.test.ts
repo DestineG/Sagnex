@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CliError } from './config.js';
-import { ApiError, HttpTransport } from './transport.js';
+import { ApiError, HttpTransport } from './nodeTransport.js';
 
 // Minimal pure-Node DER encoder to generate a valid self-signed X.509 v3 cert
 // with SAN IP:127.0.0.1 and BasicConstraints CA:TRUE for real HTTPS TLS tests.
@@ -144,12 +144,12 @@ describe('HttpTransport custom CA TLS and Bearer auth', () => {
       }
       if (req.method === 'DELETE' && req.url?.startsWith('/api/events/')) {
         res.writeHead(403, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ message: '高危操作已拦截', destructiveBlocked: true }));
+        res.end(JSON.stringify({ error: { code: 'DESTRUCTIVE_BLOCKED', message: '高危操作已拦截' } }));
         return;
       }
       if (req.headers.authorization !== 'Bearer secret-token') {
         res.writeHead(401, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ message: '请先登录', authRequired: true }));
+        res.end(JSON.stringify({ error: { code: 'UNAUTHORIZED', message: '请先登录' } }));
         return;
       }
       res.writeHead(200, { 'Content-Type': 'application/json' });

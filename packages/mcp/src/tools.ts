@@ -2,7 +2,9 @@ import { z } from 'zod';
 import * as C from '@sagnex/contracts';
 import { SagnexApiError, ResolutionError, resolveEvent, resolveTask, layoutEvent, type SagnexClient } from '@sagnex/sdk';
 const ref = z.string().trim().min(1).describe('UUID, eight-character ID prefix, or unique title substring');
-const key = { idempotencyKey: z.string().min(1).max(255).optional() };
+const idempotencyKey = z.string().trim().min(1).max(255).describe('Stable caller-supplied action ID; reuse the same key when retrying');
+const key = { idempotencyKey };
+const previewKey = { idempotencyKey: idempotencyKey.optional() };
 const target = z.discriminatedUnion('type', [z.object({ type: z.literal('event'), eventId: ref }).strict(), z.object({ type: z.literal('task'), taskId: ref }).strict()]);
 const comment = z.object({ target, content: z.string().trim().min(1).max(4000), kind: C.commentKindSchema.default('note') }).strict();
 const relation = z.union([z.object({ kind: C.eventRelationKindSchema, targetEventId: ref }).strict(), z.object({ kind: z.literal('contributes_to'), targetTaskId: ref }).strict()]);
@@ -25,10 +27,10 @@ export const toolSchemas = {
   sagnex_transition_task: z.object({ taskId: ref, input: C.transitionTaskInputSchema.strict(), ...key }).strict(),
   sagnex_capture_inbox: z.object({ title: z.string().trim().min(1).max(160), description: z.string().trim().max(2000).optional(), eventId: ref.optional(), ...key }).strict(),
   sagnex_set_focus: z.object({ target, focused: z.boolean().default(true), scope: z.literal('all').optional(), ...key }).strict().refine(v => !v.scope || (!v.focused && v.target.type === 'event'), 'scope all requires an event target and focused false'),
-  sagnex_plan_event: z.object({ input: C.planEventInputSchema.safeExtend({ relations: z.array(relation).default([]) }).strict(), ...key }).strict(),
+  sagnex_plan_event: z.object({ input: C.planEventInputSchema.safeExtend({ relations: z.array(relation).default([]) }).strict(), idempotencyKey: idempotencyKey.describe('Required unless input.dryRun is true; reuse the same stable action ID when retrying').optional() }).strict().refine(v => v.input.dryRun || v.idempotencyKey !== undefined, { path: ['idempotencyKey'], message: 'idempotencyKey is required unless input.dryRun is true' }),
   sagnex_update_event: z.object({ eventId: ref, input: C.updateEventInputSchema.strict(), ...key }).strict(),
   sagnex_mutate_task: z.object({ mutation, ...key }).strict(),
-  sagnex_move_tasks_preview: z.object({ ...move, ...key }).strict(),
+  sagnex_move_tasks_preview: z.object({ ...move, ...previewKey }).strict(),
   sagnex_move_tasks_apply: z.object({ ...move, planHash: z.string().min(1), expectedSourceRevision: C.revisionSchema, expectedTargetRevision: C.revisionSchema, retireDependencyIds: z.array(C.uuidSchema).default([]), retirementReason: z.string().trim().min(1).max(1000).optional(), ...key }).strict(),
   sagnex_set_relation: z.object({ sourceEventId: ref, relation, ...key }).strict()
 };

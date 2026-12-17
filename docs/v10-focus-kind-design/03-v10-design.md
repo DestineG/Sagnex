@@ -1,280 +1,259 @@
-# Sagnex v10 架构升级设计文档：Focus 工作集、EventKind 分层与无损任务迁移
+# Sagnex v10 终版架构与工程设计规范（Phase 0 定稿）
 
-> **目标**：让 Sagnex 真正承载「**完整人生流程主存（Single Source of Truth）**」，并通过 **Focus（L2 工作集）** 无缝衔接 **本地便签（L1 Cache）**，在不增加概念膨胀、不重写核心 DAG 状态机的前提下，彻底解决主存越完整、首页越杂乱的问题。
->
-> **关联背景**：[00-design-goals.md](./00-design-goals.md) · [01-problem-prompt.md](./01-problem-prompt.md) · [02-external-review.md](./02-external-review.md)
-
----
-
-## 1. 总体架构与核心边界
-
-### 1.1 四层存储层次模型
-
-| 层级 | 载体 | 职责 | 更新频率 |
-| :--- | :--- | :--- | :--- |
-| **L1 Cache** | 本地便签 | 今天/当下要敲的 1~3 个具体动作、轻量日常与 0 秒捕获 | 随时（小时/天） |
-| **L2 Working Set** | **Sagnex Focus（首页）** | 本阶段主动决定关注的事件与任务 | 按周微调 |
-| **Main Memory** | **Sagnex 全部事件** | 完整的人生版图（项目、长期能力领域、持续修炼、清单集合） | 按需演进 |
-| **History** | **Sagnex 已归档** | 已完结的阶段项目与历史档案（功勋墙） | 阶段结项 |
-
-### 1.2 四个正交维度（互不强制推导）
-- **`kind`（形态）**：`project`（阶段项目）| `domain`（长期领域）| `practice`（持续修炼）| `collection`（清单集合）
-- **`status`（事实状态）**：继续由任务 DAG 自动推导（`creating / ready / in_progress / paused / awaiting_progress / completed`），不因某天没做就改状态
-- **`priority`（资源分配优先级）**：`high / medium / low`
-- **`focus`（当前注意力）**：独立维护，**只管注意力，不参与 DAG 计算、绝不修改任务状态**
-- **`archivedAt`（归档）**：纯粹表示已完结/放弃的历史档案
-
-### 1.3 明确非目标（本期不做）
-- 不做跨事件 `EventReference` 数据表（初期在事件简介中放任务/事件链接即可）
-- 不做首页手工拖拽排序（沿用自动排序保持极简）
-- 不做独立顶部「热任务条」、日历、习惯打卡频率引擎、OKR 树、工时统计或 Web 端复杂多选移任务画布
+> **状态**：Phase 0 第一性原理红蓝合议定稿（2026-12-17，融合 `astra high` 后端/数据内核评审与 `neon xhigh` 产品/UX/Web 架构评审，并经用户全部 5 项关键取舍拍板）。
+> **关联文档**：[README.md](./README.md) · [00-design-goals.md](./00-design-goals.md) · [01-problem-prompt.md](./01-problem-prompt.md) · [02-external-review.md](./02-external-review.md)
 
 ---
 
-## 2. 数据模型与 SQLite v10 迁移
+## 1. 架构定调与硬原则
 
-涉及文件：`apps/api/src/schema.ts`、`apps/api/src/database.ts`、`packages/contracts/src/index.ts`。
+**架构形态**：**模块化单体（Modular Monolith）**——一个 HTTP 权威内核、一个 SQLite 主存、四个正交 `EventKind` 容器、单一 `Task` 身份、独立 `Focus` 工作集、统一 `Comment` 记录、非阻塞 `EventRelation` 关联、通用幂等收据与内置滚动定时热备。
 
-### 2.1 `events` 表新增 `kind` 列
-- 列定义：`kind TEXT NOT NULL DEFAULT 'project' CHECK(kind IN ('project','domain','practice','collection'))`
-- 迁移规则（`user_version: 9 -> 10`）：
-  - 事务内检查 `table_info(events)`，若缺失 `kind` 则 `ALTER TABLE events ADD COLUMN kind TEXT NOT NULL DEFAULT 'project' CHECK(kind IN ('project','domain','practice','collection'))`（存量 23 个事件无损默认 `'project'`，后续在 Step 2 按盘面清单调整）。
-  - 参照现有 `events_priority_*_guard` 模式，新增 `events_kind_insert_guard` 与 `events_kind_update_guard` 触发器，并在 `migrateDatabase` 末尾追加非法 `kind` 完整性校验。
+- **底座全复用**：Docker Compose（`api / web / caddy`）、`./sagnex.sh`、Bearer Token 鉴权 + 403 高危硬护栏、React Flow 编辑器、2D 多连通分量自动布局、Dialog/LabelPicker/PriorityBadge/设计色板、Vitest/ESLint 基建。
+- **内核与界面彻底立正**：打破旧 v9 单态 `Event` 状态机、重写后端有界查询与原子建图、重构 Web 管理台 4 入口 IA、抽离 `@sagnex/core` + `@sagnex/sdk` 并把 **`@sagnex/mcp`** 升为一等公民。
+- **零删除与无损演进底线**：线上现有 23 事件 / 111 任务 / 全部评论与状态历史 **100% 无损迁移**；普通操作不物理删除历史身份，废弃节点走软归档、切边走软退役、搬家留来源。
 
-### 2.2 新增 `focus_items` 表（支持事件级与任务级关注）
+---
+
+## 2. 终态 SQLite v10 数据骨架（`user_version = 10`）
+
+> 共同约定：UUID `TEXT PRIMARY KEY NOT NULL`；时间统一 UTC ISO 字符串；所有连接 `PRAGMA foreign_keys = ON`；枚举/XOR 互斥/非自环由 `CHECK` 与部分唯一索引在 DB 层硬保证；跨行 DAG 环检测、同事件约束与 CAS 并发校验在单写事务内完成。
+
+### 2.1 `events`（人生主存一级容器）
 ```sql
-CREATE TABLE IF NOT EXISTS focus_items (
-  id TEXT PRIMARY KEY,
-  event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
-  task_id TEXT REFERENCES tasks(id) ON DELETE CASCADE,
-  created_at TEXT NOT NULL
-);
+events (
+  id          TEXT PRIMARY KEY NOT NULL,
+  title       TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',       -- Before：立项意图 / 验收标准
+  kind        TEXT NOT NULL DEFAULT 'project' CHECK(kind IN ('project','domain','practice','collection')),
+  priority    TEXT NOT NULL DEFAULT 'medium'  CHECK(priority IN ('high','medium','low')),
+  summary     TEXT,                           -- After：阶段复盘 / 结项结论
+  archived_at TEXT,                           -- 容器收纳态，不代表成功
+  created_at  TEXT NOT NULL,
+  updated_at  TEXT NOT NULL,
+  revision    INTEGER NOT NULL DEFAULT 1 CHECK(revision > 0)
+)
+```
+- **按 `kind` 彻底解耦状态推导**（不持久化 `status`，由 `packages/core` 统一计算）：
+  - `project`：`projectExecutionStatus` 返回 6 态 `planning`（0 活跃任务）| `ready` | `in_progress` | `paused` | `stalled`（曾推进但当前 0 进行中且仍有未完）| `completed`（全完成，提示写 `summary` 归档），展示 `completedTasks / totalTasks` 进度条。
+  - `domain / practice / collection`（常青容器）：`projectExecutionStatus = null`，`activityState` 仅推导 `active`（≥1 进行中未归档任务）或 `idle`（静置/储备），**无整体完成百分比，绝不产生虚假的 `stalled / completed`**。
+- 修改 `kind` 不破坏任何任务、依赖或历史；归档事件绝不自动批量把未完成任务标 `completed`。
 
--- SQLite 中 UNIQUE(event_id, task_id) 无法约束 task_id IS NULL 的重复行，因此使用两条部分唯一索引
-CREATE UNIQUE INDEX IF NOT EXISTS focus_items_event_only_idx
-  ON focus_items(event_id) WHERE task_id IS NULL;
+### 2.2 `tasks` & `task_layouts`（执行事实与画布坐标解耦）
+```sql
+tasks (
+  id                TEXT PRIMARY KEY NOT NULL,
+  event_id          TEXT NOT NULL REFERENCES events(id) ON DELETE RESTRICT,
+  title             TEXT NOT NULL,
+  description       TEXT NOT NULL DEFAULT '',
+  status            TEXT NOT NULL CHECK(status IN ('not_started','in_progress','paused','completed')),
+  archived_at       TEXT,                     -- 软归档：承载废弃任务/旧假节点，保留全部评论与历史
+  created_at        TEXT NOT NULL,
+  updated_at        TEXT NOT NULL,
+  status_changed_at TEXT NOT NULL,
+  revision          INTEGER NOT NULL DEFAULT 1 CHECK(revision > 0)
+)
+-- 索引：(event_id, archived_at, status)、(updated_at, id)
 
-CREATE UNIQUE INDEX IF NOT EXISTS focus_items_event_task_idx
-  ON focus_items(event_id, task_id) WHERE task_id IS NOT NULL;
+task_layouts (
+  task_id TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  x       REAL NOT NULL,
+  y       REAL NOT NULL
+)
+```
+- **状态机升级**：允许 `not_started → completed` 单事务直达（记录 1 条真实状态变更，彻底淘汰 CLI 两步 `start + done` 伪造历史）。进入 `in_progress` 或从 `not_started` 直接 `completed` 若存在未完成活跃前置，仍返回 `409 SOFT_DEPENDENCY_CONFIRMATION`，显式确认仅放行当次转换、不改依赖事实。
+- **坐标解耦**：拖动画布仅更新 `task_layouts`，**绝不递增 `tasks.revision`、不改 `tasks.updated_at`、不产生虚假复盘活动**；API 层仍可兼容输出扁平 `positionX / positionY`。
 
-CREATE INDEX IF NOT EXISTS focus_items_event_id_idx
-  ON focus_items(event_id);
+### 2.3 `dependencies`（事件内软依赖 + 软退役留痕）
+```sql
+dependencies (
+  id                TEXT PRIMARY KEY NOT NULL,
+  source_task_id    TEXT NOT NULL REFERENCES tasks(id) ON DELETE RESTRICT,
+  target_task_id    TEXT NOT NULL REFERENCES tasks(id) ON DELETE RESTRICT,
+  created_at        TEXT NOT NULL,
+  retired_at        TEXT,                     -- 非空表示退役：不参与 DAG/Ready，但完整留痕
+  retirement_reason TEXT,
+  CHECK(source_task_id <> target_task_id)
+)
+-- 部分唯一索引：(source_task_id, target_task_id) WHERE retired_at IS NULL
+-- 索引：(target_task_id, retired_at)、(source_task_id, retired_at)
+```
+- **去除冗余 `event_id`**：活跃边所属事件由两端 task 共同归属推导（服务事务 + 触发器双重保证活跃边两端同事件、均未归档、无环）；退役边允许两端后续分属不同事件，零脏数据风险。
+
+### 2.4 `task_state_changes` & `task_moves`（完整演进溯源）
+```sql
+task_state_changes (
+  id                TEXT PRIMARY KEY NOT NULL,
+  task_id           TEXT NOT NULL REFERENCES tasks(id) ON DELETE RESTRICT,
+  from_status       TEXT NOT NULL CHECK(from_status IN ('not_started','in_progress','paused','completed')),
+  to_status         TEXT NOT NULL CHECK(to_status IN ('not_started','in_progress','paused','completed')),
+  comment           TEXT,
+  changed_at        TEXT NOT NULL,
+  event_id_at_record TEXT REFERENCES events(id) ON DELETE RESTRICT -- 历史旧行留 NULL，新记录填当时归属事件
+)
+-- 索引：(task_id, changed_at, id)、(changed_at, id)
+
+task_moves (
+  id            TEXT PRIMARY KEY NOT NULL,
+  task_id       TEXT NOT NULL REFERENCES tasks(id) ON DELETE RESTRICT,
+  from_event_id TEXT NOT NULL REFERENCES events(id) ON DELETE RESTRICT,
+  to_event_id   TEXT NOT NULL REFERENCES events(id) ON DELETE RESTRICT,
+  moved_at      TEXT NOT NULL,
+  operation_key TEXT
+)
+-- 索引：(task_id, moved_at, id)
 ```
 
-- **数据一致性不变量**：
-  1. `task_id = NULL` 表示关注整个事件；`task_id != NULL` 表示关注该事件下某个具体任务。
-  2. 若 `task_id != NULL`，该 task 必须归属同一 `event_id`（写入时事务校验；跨事件 `task move` 时同步修正 `focus_items.event_id`）。
-  3. 已归档事件不允许加入 `focus_items`；事件被归档时自动清除其名下全部 `focus_items`。
-  4. 任务或事件被删除时，由外键 `ON DELETE CASCADE` 自动清理。
-
-### 2.3 备份契约与向后兼容（`backupEnvelopeSchema`）
-- `backupEnvelopeSchema.events[]` 新增：`kind: eventKindSchema.default('project')`
-- `backupEnvelopeSchema` 顶层新增：`focusItems: z.array(focusItemSchema).default([])`
-- **导入兼容**：
-  - 导入旧版 JSON 备份（无 `kind` 与 `focusItems`）时，Zod 自动补全 `kind = 'project'`、`focusItems = []`，100% 兼容历史备份。
-  - 导入新备份时，按外键顺序先插入 `events` / `tasks`，再校验并插入 `focusItems`（跳过指向已归档事件的无效项或校验报错）。
-  - 单事件导出 `GET /api/events/:id/export` 同步包含该事件的 `kind` 与其 `focusItems`。
-
----
-
-## 3. 后端契约与 API 设计
-
-涉及文件：`packages/contracts/src/index.ts`、`apps/api/src/store.ts`、`apps/api/src/app.ts`。
-
-### 3.1 新增/扩展 Zod Contracts
-```ts
-export const eventKindSchema = z.enum(['project', 'domain', 'practice', 'collection']);
-
-export const focusItemSchema = z.object({
-  id: z.string().uuid(),
-  eventId: z.string().uuid(),
-  taskId: z.string().uuid().nullable(),
-  createdAt: z.string()
-});
-
-export const createFocusInputSchema = z.object({
-  eventId: z.string().uuid(),
-  taskId: z.string().uuid().nullable().optional()
-});
-
-export const moveTasksInputSchema = z.object({
-  targetEventId: z.string().uuid(),
-  taskIds: z.array(z.string().uuid()).min(1)
-});
+### 2.5 `comments`（由 `task_comments` 无损升级，支持事件级 + 任务级 + 决策/里程碑）
+```sql
+comments (
+  id                 TEXT PRIMARY KEY NOT NULL,
+  event_id           TEXT REFERENCES events(id) ON DELETE RESTRICT,
+  task_id            TEXT REFERENCES tasks(id) ON DELETE RESTRICT,
+  kind               TEXT NOT NULL DEFAULT 'note' CHECK(kind IN ('note','decision','milestone')),
+  content            TEXT NOT NULL,
+  created_at         TEXT NOT NULL,
+  event_id_at_record TEXT REFERENCES events(id) ON DELETE RESTRICT, -- 任务评论发生时的事件上下文（旧行 NULL）
+  CHECK((event_id IS NOT NULL) + (task_id IS NOT NULL) = 1)
+)
+-- 部分索引：(event_id, created_at, id)、(task_id, created_at, id)、(kind, created_at, id)
 ```
-- **`EventSummary` 与 `EventGraph` 扩展字段**：
-  - `kind: EventKind`（默认 `'project'`）
-  - `isFocused: boolean`（该事件是否存在任意 `focus_items`，含事件级或任务级）
-  - `isEventFocused: boolean`（是否存在 `taskId === null` 的整事件关注）
-  - `focusedTaskIds: string[]`（该事件下被单独关注的任务 ID 列表）
-  - *收益*：前端列表页、首页和详情页一次请求即拿到完整关注状态，零 N+1 查询。
+- **XOR 归属**：任务评论只挂 `task_id`（搬家零同步债）；事件级方向决策/阶段里程碑直接挂 `event_id`（无需先建假任务）。不另建 `Journal / Decision` 独立表。
 
-### 3.2 Events API 扩展
-- `GET /api/events` 新增查询参数：
-  - `kind?: 'project' | 'domain' | 'practice' | 'collection'`
-  - `focused?: 'true' | 'false'`
-  - 保留 `active?: 'true' | 'false'`、`status`、`priority`、`labelId`、`archived`、`search`
-- **`?focused=true` 排序与预览构建规则**：
-  - 排序与现有 `?active=true` 完全一致：`in_progress` 在前 → `paused` 在后 → 其他状态（`awaiting_progress / ready / creating / completed`）→ `priority`（`high > medium > low`）→ `updatedAt` 降序 → `id`。
-  - 预览数据构建：当事件存在 `focusedTaskIds` 时，`previewFocusTaskId` 优先选取被关注的任务（按 `in_progress > paused > not_started > completed`、`statusChangedAt` 降序），确保 `previewTasks` 与 `previewLatestComments` 覆盖所有 `focusedTaskIds`（即使某些被关注任务仍处于 `not_started`）。
-- `POST /api/events`、`PATCH /api/events/:id`：支持传入 `kind`；`POST /api/events/:id/copy` 继承源事件 `kind`（不复制 `focus_items`）。
-- `POST /api/events/:id/archive`：事务内同时 `DELETE FROM focus_items WHERE event_id = ?`。
+### 2.6 `focus_items`（L2 注意力工作集，XOR 无冗余）
+```sql
+focus_items (
+  id         TEXT PRIMARY KEY NOT NULL,
+  event_id   TEXT REFERENCES events(id) ON DELETE RESTRICT,
+  task_id    TEXT REFERENCES tasks(id) ON DELETE RESTRICT,
+  created_at TEXT NOT NULL,
+  CHECK((event_id IS NOT NULL) + (task_id IS NOT NULL) = 1)
+)
+-- 部分唯一索引：UNIQUE(event_id) WHERE event_id IS NOT NULL
+-- 部分唯一索引：UNIQUE(task_id)  WHERE task_id IS NOT NULL
+```
+- **XOR 收益**：任务级 Focus 只存 `task_id`，`task move` 后自动跟随目标事件，零同步债务。
+- **生命周期规则（已拍板）**：
+  1. 关注/取消关注**绝不修改任何任务状态**；禁止关注已归档事件或已归档任务。
+  2. 归档事件/任务时，事务内自动移除相关 Focus；恢复归档不自动重新关注。
+  3. **任务完成联动**：被关注的单个任务流转为 `completed` 时，事务内**自动移出该任务级 Focus**，并在响应中返回 `focusRemoved: true` 与未完成的直接后继任务列表 `suggestedNextTasks` 供 Web/Agent 轻提示接力（绝不自动强加；整事件 Focus 不受单任务完成影响）。
+  4. **排序**：彻底解绑任务状态，按 **`priority (high > medium > low)` → `focus.created_at` → `id`** 稳定排序。
+  5. **移除语义**：明确 `target: { type: 'event', eventId } | { type: 'task', taskId }`；清空某事件下全部关注项必须显式 `scope: 'all'`，避免危险默认。
 
-### 3.3 Focus API（常规读写，Bearer Token 放行）
-- `GET /api/focus`：返回 `{ items: FocusItem[], events: EventSummary[] }`（按 `?focused=true` 规则排好序的聚合事件列表 + 原始 `focus_items`）。
-- `POST /api/focus`：请求体 `{ eventId, taskId?: string | null }`。
-  - 校验事件存在且未归档（已归档返回 400）；若传 `taskId`，校验任务存在且 `task.eventId === eventId`。
-  - 幂等写入：若已存在相同 `(eventId, taskId)` 关注项，直接返回已有记录（200）；新创建返回 201。
-  - **绝不修改任务状态**。
-- `DELETE /api/focus/:id`：按 `focusItem.id` 删除（204）。
-- `DELETE /api/focus`（支持 query `?eventId=<uuid>&taskId=<uuid>`，不传 `taskId` 时若传 `scope=event` 删除整事件关注，传 `scope=all` 清空该事件全部关注项，默认 `scope=all`）：方便前端卡片「取消关注」按钮与 CLI 一次调用。
+### 2.7 `event_relations`（极简 2 态跨事件脉络）
+```sql
+event_relations (
+  id              TEXT PRIMARY KEY NOT NULL,
+  source_event_id TEXT NOT NULL REFERENCES events(id) ON DELETE RESTRICT,
+  target_event_id TEXT REFERENCES events(id) ON DELETE RESTRICT,
+  target_task_id  TEXT REFERENCES tasks(id) ON DELETE RESTRICT,
+  kind            TEXT NOT NULL CHECK(kind IN ('follows','contributes_to')),
+  created_at      TEXT NOT NULL,
+  CHECK((target_event_id IS NOT NULL) + (target_task_id IS NOT NULL) = 1),
+  CHECK(target_event_id IS NULL OR source_event_id <> target_event_id),
+  CHECK(kind <> 'follows' OR target_event_id IS NOT NULL)
+)
+-- 两条部分唯一索引：(source_event_id, kind, target_event_id) / (source_event_id, kind, target_task_id)
+```
+- **`follows`**：新阶段战役延续前阶段战役（仅 event → event，如 `2027暑期实习 -> 硕士阶段实习`）。
+- **`contributes_to`**：战役/领域反哺目标能力领域事件或具体能力任务（如 `2027暑期实习 -> CUDA/NCU 任务`），**不复制第二份执行任务，不参与 DAG 阻塞或进度计算**。
 
-### 3.4 任务状态流转与 Focus 联动（`POST /api/tasks/:id/transition`）
-- 仅在 `toStatus === 'completed'` 时触发保守联动（同一事务内）：
-  1. 若存在 `focus_items` 命中 `(event_id = task.eventId, task_id = task.id)`，自动删除该条任务级 Focus，标记 `focusRemoved = true`。
-  2. 若 `focusRemoved === true`，查询该任务的直接后继任务（`dependencies.source_task_id = task.id` 且目标任务 `status !== 'completed'` 且尚未在 `focus_items` 中），作为 `suggestedNextTasks: Array<{ id, title, status }>` 随响应返回。
-  3. 响应保持向后兼容：`{ task, focusRemoved?: boolean, suggestedNextTasks?: Array<{ id: string; title: string; status: TaskStatus }> }`。
-- 开始/暂停任务不会自动增删 Focus；事件级 Focus（`task_id IS NULL`）不会因单个任务完成而自动移除。
+### 2.8 `operation_receipts`（通用幂等与并发安全底座）
+```sql
+operation_receipts (
+  operation_key TEXT PRIMARY KEY NOT NULL,
+  request_hash  TEXT NOT NULL,
+  response_json TEXT NOT NULL,
+  created_at    TEXT NOT NULL
+)
+```
+- 写接口支持可选 `Idempotency-Key`（Agent/MCP/便签回写必传，Web 普通点击可选）：与业务变更同事务写入；同键同请求哈希返回原成功响应，同键异请求返回 `409 IDEMPOTENCY_CONFLICT`。
+- 事件与任务修改支持可选 `expectedRevision`（CAS 校验，不匹配返回 `409 REVISION_CONFLICT`）；仅事件结构（任务/边变更）递增事件 `revision`，追加评论不递增 `revision` 以防并发误伤。
 
-### 3.5 无损批量任务迁移 API（`POST /api/tasks/move`，常规读写，Bearer Token 放行）
-- 请求体：`{ targetEventId: string, taskIds: string[] }`（去重后至少 1 个）
-- 校验规则：
-  1. 目标事件存在且未归档；
-  2. 所有 `taskIds` 均存在、归属同一个源事件、且源事件未归档、且 `sourceEventId !== targetEventId`（否则返回 400）。
-- 事务内执行（100% 原子性）：
-  1. **完整保留任务实体与历史**：仅更新 `tasks.event_id = targetEventId` 与 `position_x / position_y`（将迁入任务块整体平移至目标事件当前画布最右侧 `maxX + 320`，保持块内相对布局不重叠），**任务 UUID、`status`、`createdAt`、`statusChangedAt`、全部 `task_comments` 与 `task_state_changes` 零改动完整保留**。
-  2. **依赖边精准处置**：
-     - 两端都在 `taskIds` 集合内的边（内部边）：`UPDATE dependencies SET event_id = targetEventId` 完整保留；
-     - 仅一端在 `taskIds` 集合内的边（跨事件断边）：记录 `{ id, sourceTaskId, targetTaskId, sourceTitle, targetTitle }` 后删除。
-  3. **Focus 同步迁移**：`UPDATE focus_items SET event_id = targetEventId WHERE task_id IN (taskIds)`（若目标事件已存在重复则忽略去重）。
-  4. 刷新源事件与目标事件的 `updatedAt`。
-- 返回值：
-  ```json
-  {
-    "sourceEventId": "...",
-    "targetEventId": "...",
-    "movedTaskIds": ["..."],
-    "preservedDependencyCount": 3,
-    "removedDependencies": [
-      { "id": "...", "sourceTaskId": "...", "targetTaskId": "...", "sourceTitle": "...", "targetTitle": "..." }
-    ]
-  }
-  ```
+### 2.9 现有保留表
+- `labels`、`event_labels`（补充 `label_id` 反向索引）；
+- `auth_codes`、`sessions`、`webdav_settings` 保留为基础设施表，不混入领域 JSON 备份；
+- 新增轻量 `backup_runs` 状态记录（或内存+落盘 meta 文件）供前端展示最近定时备份状态。
 
 ---
 
-## 4. Web 前端交互与视觉设计
+## 3. 控制面、包分层与 HTTP API 内核
 
-涉及文件：`apps/web/src/components/Shell.tsx`、`apps/web/src/pages/ActivePage.tsx`（升级为 Focus 首页）、`apps/web/src/pages/EventsPage.tsx`、`apps/web/src/pages/EventEditorPage.tsx`、`apps/web/src/components/EventFormDialog.tsx`、`apps/web/src/components/KindBadge.tsx`（新增）、`apps/web/src/components/FocusCardBody.tsx`（新增）、`apps/web/src/styles.css`。
+### 3.1 Monorepo 包分层（HTTP API 为唯一外部权威内核）
+```text
+packages/contracts  ──▶  Zod DTO、错误码、schemaVersion=4 备份契约（按域拆文件）
+packages/core       ──▶  纯领域规则（按 kind 状态推导、DAG 环检测/拓扑、Focus 集合、迁移校验），零 IO
+packages/sdk        ──▶  Typed HTTP Client（浏览器/Node 通用，带 Idempotency-Key / expectedRevision / 结构化错误）
+apps/api            ──▶  Fastify 路由、事务用例、SQLite 仓储、有界聚合查询、鉴权护栏、内置定时备份调度器
+packages/mcp        ──▶  一等公民 @sagnex/mcp Server（stdio），直调 @sagnex/sdk，严禁 shell-out CLI 或直连 SQLite
+packages/cli        ──▶  @sagnex/cli 薄壳（Profile / HTTPS CA / SSH 隧道 / 终端渲染 / 模糊消歧），复用 @sagnex/sdk
+apps/web            ──▶  React 管理台，复用 @sagnex/sdk
+```
 
-### 4.1 首页（`/`）「当前关注」与「全部活跃」切换
-- 侧边栏第一项文案更新为「当前关注」（图标可用 `Crosshair` / `Pin` 或保留 `Activity`，路由保持 `/`）。
-- 页头结构：
-  - 左侧：标题「当前关注」+ 同行轻量汇总（如 `进行中 4 · 已暂停 1` 或 `共关注 6 项`）
-  - 右侧操作区：轻量模式切换分段（`当前关注 | 全部活跃`，切到「全部活跃」即请求 `?active=true`，兼容原使用习惯）+ `导出快照` + `新建事件`。
-- **空态引导**（升级初期 `focus_items` 为空时尤为重要）：
-  - 若处于「当前关注」且列表为空，显示友好空态：「还没有加入关注的事件或任务」，并提供两个直达按钮：`查看全部活跃`、`前往全部事件挑选`。
-- **导出快照**：`html-to-image` 保持工作，快照头文案随当前模式显示 `SAGNEX · 当前关注` 或 `SAGNEX · 活跃事件`。
+### 3.2 关键 HTTP 端点演进（淘汰全表扫描与客户端拼装）
+- **有界聚合读接口**：
+  - `GET /api/focus`：返回分区/聚合后的 Focus 工作集（含每项最近关键评论、阻塞前置原因、顶栏治理计数：Inbox 待分流数 / 卡滞战役数 / 活跃未关注数）；
+  - `GET /api/events`：轻量 summary + 分页游标，支持 `kind / priority / labelId / archived / focused / active / search`，不再每行拉全量图；`GET /api/events/:id` 仅查单事件；
+  - `GET /api/brief`：服务端统一生成 `mode=focus|all` 简报（Ready Queue 由 Focus 驱动，不因 `kind` 剥夺已关注领域任务的执行资格）；
+  - `GET /api/review?since=...&until=...&cursor=...`（替代全库导出做 digest）& `GET /api/timeline`（人生时间轴：结项 `summary`、`milestone`/`decision`、`follows`/`contributes_to`、任务完成与迁移出处）；
+  - `GET /api/search?q=...`：服务端全文检索；
+  - `GET /api/tasks/:id`：返回任务详情、当前归属事件、历史评论、状态变更与移动轨迹（支撑 Web `/tasks/:id` 稳定跳转）。
+- **原子结构编排接口**：
+  - `POST /api/events/plan`（支持 `dryRun: true`）：单事务原子创建 `Event + Tasks + Layouts + Dependencies + 可选 Relations/Focus`，彻底废除客户端 `[DRAFT-INCOMPLETE]` 补丁。
+  - `POST /api/tasks/move/preview` & `POST /api/tasks/move/apply`：
+    - `preview` 返回迁入任务、保留内部边、跨事件边界边、源/目标 `revision` 与内容哈希；
+    - `apply` 同事务重验；若存在边界边且未显式提交 `retireDependencyIds` 则返回 `409`，确认后将边界边标记 `retired_at` 留痕（不物理删除）、保留内部边与原 UUID/评论/历史、按目标真实包围盒平移坐标不重叠、追加 `task_moves` 记录。
+- **403 安全护栏加固**：
+  - Bearer Token 在保留原 5 条高危路由拦截（`backup import`、`webdav restore/config/delete`、`event delete`）基础上，**新增阻止任务与评论的物理硬删除**（普通流程一律走软归档/退役与追加更正），确保复合端点与路径变体均走同一鉴权守卫。
 
-### 4.2 卡片聚合与按 `EventKind` 差异化展示
-沿用刚刚上线的单网格与视觉层级（进行中纯白 `#ffffff` + 轻投影；已暂停微暖灰石 `#f4f1ea`；高优左红条 `--card-priority-stripe`；页脚状态锚点）：
-
-| 视觉元素 | `project`（项目） | `domain`（领域） | `practice`（修炼） | `collection`（清单） |
-| :--- | :--- | :--- | :--- | :--- |
-| 类型徽标（标题行） | 静默不显示（默认形态） | 淡灰 `领域` 小标 | 淡灰 `修炼` 小标 | 淡灰 `清单` 小标 |
-| 右上角完成进度条 | **显示**（`done/total` + 进度条） | **隐藏**（保留活跃任务计数） | **隐藏** | **隐藏**（可显示待处理数） |
-| 中间内容区默认态 | **238px `ActiveFocusGraph` DAG 预览**（轮播优先锁定 `focusedTaskIds`） | **轻量进展卡**（聚焦任务 + 最新评论摘要） | **轻量进展卡**（聚焦任务 + 最新评论摘要） | **轻量进展卡**（聚焦任务 + 最新评论摘要） |
-| 中间内容区切换 | 保持 DAG 预览 | 卡片右上角/内容区底部提供 `展开 DAG` / `收起 DAG` 按钮，按需切换 `ActiveFocusGraph` | 同左 | 同左 |
-
-- **轻量进展卡（`FocusCardBody`）内容规范**（保持与 238px 预览区协调的清爽节奏，支持滚动或最多展示 3~4 条聚焦项 + `+N 项`）：
-  - **展示哪些任务**：
-    - 若该事件存在任务级关注（`focusedTaskIds.length > 0`），**严格只列这些被关注的任务**（按进行中/暂停/未开始排序）；
-    - 若仅存在整事件关注（`isEventFocused && focusedTaskIds.length === 0`），列出该事件当前 `in_progress / paused` 任务；若均无活跃任务（如刚关注的 `not_started` 任务或修炼事件），列出最近更新的 3 条未完成任务。
-  - **每条任务行**：状态圆点/图标 + 任务标题（可点击直接跳转 `/events/:id?task=:taskId`）+ 该任务最新 1 条评论的单行截断摘要（若有评论），让用户一眼恢复上下文。
-  - **快捷取消关注**：首页每张卡页脚右侧（时间旁）或右上角提供一个轻量图标按钮（如 `BookmarkMinus` / `PinOff`，`aria-label="移出关注"`），点击直接移出该事件在首页的关注项（不改变任何任务状态）。
-
-### 4.3 加入/移出 Focus 的入口与后继轻提示
-- **`EventsPage`（全部事件页）**：
-  - 筛选栏新增 `kind` 下拉/分段筛选（`全部类型 / 项目 / 领域 / 修炼 / 清单`），状态分段增加或兼容「仅活跃」筛选；
-  - 每张事件瓦片菜单与头部新增一键「加入关注 / 移出关注」按钮；非 `project` 瓦片同步显示淡灰类型小标。
-- **`EventEditorPage`（事件详情页）**：
-  - 顶部命令栏新增「关注此事件 / 已关注」切换按钮；
-  - 右侧事件 Inspector 新增 `类型`（`EventKind` 分段选择器，4 项）；
-  - 单任务详情面板新增「关注此任务 / 已关注」按钮（`taskId` 级关注）；
-  - 当在详情页完成一个被关注的任务且后端返回 `suggestedNextTasks` 非空时，在页面顶部/底部展示一条非阻断轻提示条（例如：`已完成并移出关注，是否将后继「XXX」加入关注？ [加入关注] [忽略]`）。
-- **`EventFormDialog`（新建事件）**：新增 `类型` 分段选择器（默认 `项目`）。
+### 3.3 `@sagnex/mcp` 最小完备 Tool 集合（与未来独立 L1 便签 MCP 协同）
+全部写工具支持 `idempotencyKey`、返回 `{ id, revision, operationKey }`，严禁暴露破坏性覆盖/硬删工具：
+- **读取（5）**：`sagnex_brief`（默认 focus / 可选 all）、`sagnex_query_events`（列表或单事件完整图+关联）、`sagnex_get_task`、`sagnex_search`、`sagnex_review`（`digest` / `timeline`）
+- **日常推进与便签回写（4）**：`sagnex_add_comments`（支持批量 + `idempotencyKey` + `note|decision|milestone`，事件级或任务级，绝不误改任务状态）、`sagnex_transition_task`（409 软依赖阻断不自动强行 force；`done` 返回 `focusRemoved` + `suggestedNextTasks`）、`sagnex_capture_inbox`、`sagnex_set_focus`（`target` + `focused`，支持显式 `scope: 'all'`）
+- **结构编排（6）**：`sagnex_plan_event`（`dryRun` / `apply`）、`sagnex_update_event`（含 `kind/summary/labels/archive`）、`sagnex_mutate_task`（`add / update / archive / add_dep / retire_dep / auto_layout`）、`sagnex_move_tasks_preview`、`sagnex_move_tasks_apply`、`sagnex_set_relation`（`follows | contributes_to`）
+- **与未来独立 L1 便签 MCP 的极简约定**：便签条目存可选 `{ eventId, taskId }` + 稳定 `actionId`；Agent 回写 Sagnex 拿到 `operationKey` 成功收据后再标记便签 `synced`；普通勾选 `[x]` 写 `note` 评论，显式验收才调 `done`。
 
 ---
 
-## 5. CLI 与 Agent 工作流扩展
+## 4. Web 管理台信息架构重构（4 入口精简台）
 
-涉及文件：`packages/cli/src/client.ts`、`packages/cli/src/commands.ts`、`packages/cli/src/index.ts`、`packages/cli/src/planner.ts`、`D:\Projects\tools\skills\sagnex\SKILL.md`。
+> 定位：**周度治理、重度编排与周期复盘管理台**（日常 80% 交给 L1 便签 + Agent）。保留旧路由重定向兼容（`/events`、`/labels`、`/data`），新增 `/tasks/:id` 稳定跳转避免任务搬家后外链失效。
 
-### 5.1 新增与升级命令
-
-| 命令 | 用法与行为 |
-| :--- | :--- |
-| `sagnex focus list` | 查看当前所有 Focus 项（按事件聚合展示，含类型、优先级、聚焦任务短 ID 与最新评论） |
-| `sagnex focus add <event> [--task <task>]` | 关注整个事件，或传 `--task` 关注该事件下指定任务（模糊匹配沿用铁律：多候选报错不盲猜） |
-| `sagnex focus rm <event> [--task <task>]` | 移出指定任务关注；不传 `--task` 时移出该事件全部关注项 |
-| `sagnex task move <task1,task2,...> --to <target-event> [--from <source-event>]` | 无损批量迁移任务；支持逗号分隔短 ID/标题；完成后清晰打印迁移数量、保留的内部边数、以及被断开的跨事件边列表 |
-| `sagnex brief` | **默认切换为 Focus 主视图**：展示「当前关注事件与聚焦任务（含最新评论）」+「仅从 `project` 类型抽取的 Ready Queue」；若 Focus 为空则友好提示并附带提示可用 `--active` 查看活跃事件 |
-| `sagnex brief --active` / `--all` | 保留按旧逻辑查看全部活跃事件，或 `--all` 查看全盘（含非 project 的 Ready Queue） |
-| `sagnex brief --cache` | 输出 **5~12 行极简纯文本 L1 Cache 清单**（聚焦的核心动作 + 持续修炼提醒），可直接复制到本地便签 |
-| `sagnex list --kind <kind> --focused` | 支持按事件类型和关注状态过滤 |
-| `sagnex event edit <event> --kind <kind>` | 修改事件类型 |
-| `sagnex plan --file plan.json` | JSON Schema 新增可选 `"kind"` 字段（默认 `"project"`） |
-| `sagnex done <task>` | 若该任务自动移出 Focus 且后端返回 `suggestedNextTasks`，终端输出提示行及后继短 ID（可直接跟一句 `sagnex focus add ...`） |
+| 一级导航 | 路由 | 定位与核心界面 |
+| :--- | :--- | :--- |
+| **1. 聚焦工作台** | `/` | **L2 工作集治理台（已拍板采纳三区分层）**：<br>• **顶部按需治理提示条**（有项才显，零压迫）：`Inbox 待分流 N` · `卡滞/待归档战役 N` · `活跃未关注 N`（点击展开轻量抽屉一键加 Focus 或跳过）。<br>• **三区分层**（区内按 `priority high > medium > low → focus.created_at` 排序）：<br>  ① **阶段战役（`project`）**：沿用白卡/微暖灰石卡 + 高优左红条 + 进度条 + **复用 `ActiveFocusGraph`**（优先锁聚焦任务）+ 一键移出 Focus；<br>  ② **聚焦专项（`domain / collection`）**：紧凑进展卡（隐藏整体进度条，列聚焦任务 + 阻塞原因 + 最新评论，按需点「展开图谱」）；<br>  ③ **持续修炼（`practice`）**：最轻横向节奏条（显最近记录，无进度压迫）。<br>• 保留一键 PNG 快照导出与首次空态引导。 |
+| **2. 主存全景** | `/memory`（兼容 `/events`） | **完整人生版图**。一级分段改以 **`EventKind` 为纲**：`阶段战役 \| 能力领域 \| 持续修炼 \| 清单收纳 \| 历史归档 \| 全部`；二级筛选支持搜索/标签/优先级/仅活跃/仅关注；默认清爽列表或按类型差异化瓦片（`project/domain` 可复用 `StatusOverviewGraph`），每项支持一键切换 Focus。 |
+| **3. 演进复盘** | `/timeline` | **人生主存可视化出口（零冗余表，纯聚合渲染）**：<br>• **周期复盘（7d / 30d / 季度）**：按时间窗聚合完成项、`decision / milestone` 记录、任务搬家来源与卡滞诊断；<br>• **人生时间轴（按年/月）**：展示阶段战役结项卡（含 `summary` 与 `follows / contributes_to` 脉络）+ 关键决策/里程碑流，自动过滤无内容空壳。 |
+| **4. 系统设置** | `/settings`（兼容 `/labels`, `/data`） | 三块低频运维收纳：**领域标签**（复用 `LabelsPage`）、**数据与定时备份**（复用 `DataPage` + 展示自动滚动热备与 WebDAV 同步状态/手动触发）、**账号与连接信息**。 |
+| *(深层工作区)* | `/events/:id` & `/tasks/:id` | **自适应双模式事件编排器**（拆分原巨型 `EventEditorPage`）：`project / domain` 默认 React Flow DAG 画布，`practice / collection` 默认结构化清单，右上角一键互切；支持批量选择任务无损迁移弹窗（预览保留边与退役边界边）、独立事件级 `note/decision/milestone` 记录与 `summary`、Focus 开关、`EventRelation` 展示与编辑、以及完成被关注任务后的非阻断后继推荐条。 |
 
 ---
 
-## 6. Step 2：线上 23 事件无损盘面重构清单（开发上线后执行）
+## 5. 内置定时热备与容灾策略（已拍板）
 
-上线 v10 后，按以下安全顺序（全量只读备份 → 建标签 → 建新卡 → `task move` 无损拆迁 → 调 `kind / priority / focus`）将你现有 23 事件 + 本地便签一次性理顺，**零删除、历史 100% 保留**：
-
-### 6.1 标签收敛（15 → 8 个正交领域标签）
-- 保留/规范为：**`HPC`**、**`LLM`**、**`Systems`**、**`Research`**、**`Career`**、**`Engineering`**、**`Life`**、**`Admin`**（外加如有需要可保留 `数学`，其余一次性重复标签迁移后在 Web 端清理）。
-
-### 6.2 现有 23 事件 + 便签全量落位
-
-| 类型 (`kind`) | 事件 | 优先级 | 迁移方式与说明 |
-| :---: | :--- | :---: | :--- |
-| **`project`** | **2027 暑期实习 · 大模型推理优化** | `high` | 新建：聚合面试目标、CUDA 案例、SGLang PR、量化分析、算法冲刺、简历投递 |
-| **`project`** | **硕士毕业课题 · VLM 台风** | `high` | 新建 + `task move` 从 `课题组横向` 无损迁入台风相关任务（保留评论与边），引接 `硕士研究方向` 论文路径，补齐三模块节点 |
-| **`project`** | **全球降雨数据集标注** | `medium` | 新建 + `task move` 从 `课题组横向` 无损迁入非洲数据集与 `IFS 数据补充`（做完即归档） |
-| **`project`** | **农业大模型 · 多模态与多时相调研** | `medium` | 新建 + `task move` 从 `课题组横向` 无损迁入光学/SAR（含 MaRS 评论）与多时相融合任务 |
-| **`project`** | **技术博客 · SGLang GDN 状态量化** | `medium` | 新建：把便签中的 GDN 量化博客独立为可验收短周期交付项目 |
-| **`project`** | **ml-colab 架构优化** | `low` | 新建：目标设置 → 方案讨论 → 实现验证（不忙时不放进 Focus） |
-| **`project`** | **考驾照** | `low` | 保留原事件，合并去重 `研二下学车`，不放进 Focus |
-| **`domain`** | **10 张既有技术领域卡** | `medium/low` | 全部保留（`CUDA 算子与编译器`、`LLM 推理引擎与服务` 设 `medium`，其余 8 张 `GPU微架构 / 通信并行 / OS / 编译原理 / 训练框架 / 模型架构 / 多模态 / 数学` 设 `low`），仅对当下真在练的 NCU / SGLang 任务开启任务级 Focus |
-| **`practice`** | **英语**、**运动**、**音乐**、**算法训练** | `medium/low` | 原 `语言能力` 改名 `英语`、原 `运动`（滑板/滑雪移入 Someday）与 `音乐` 转为 `practice`，新建 `算法训练`（承接 LeetCode/算法练习）；仅按需 Focus 当下在练项 |
-| **`collection`** | **Inbox（收件箱）**、**Someday（未来兴趣与愿望）**、**课题组报销** | `low` | 原 `待规划事件集合` 清理假 `活跃标记` 后拆分为 `Inbox` 与 `Someday`（用 `task move` 迁入 `画画/摄影/围棋/滑板/滑雪/股票量化/比赛`，原空壳事件归档）；原 `课题组报销` 转为 `collection` 并删掉假汇集节点 `完成报销` |
-| **Archived** | `硕士阶段实习`、`课题组协作与横向 · 历史记录`（原 `课题组横向` 剩余已完结项）、`硕士研究方向`、`待办`、已合并的旧空壳 | — | 纯粹的历史归档，零污染主存与 Focus |
-
-### 6.3 L1 便签 ↔ Sagnex 日常同步纪律
-- **早开工**：运行 `sagnex brief --cache`（或扫一眼首页 Focus），把今天要推的 1~3 个具体动作写进本地便签。
-- **白天**：只在本地便签操作，随手勾选与记碎片。
-- **晚回写（口述或贴图给 Agent）**：普通推进 `[x]` 写 `comment`，只有明确满足完成标准（或标注 `!done`）才调 `done`；新冒出的跨日项目由 Agent 写入 `Inbox` 或对应事件。
+在 `apps/api` 内置轻量零外部依赖的定时备份调度器（容器重启自动生效，环境变量可控开关与时间，默认开启）：
+1. **每日自动 SQLite Online Backup 热备**：调用 `better-sqlite3` 的 `.backup()` API（不锁 WAL、一致性完整快照）落盘至 `data/backups/auto/`，同时生成校验和/状态元数据。
+2. **GFS 滚动保留策略（自动清理防撑爆磁盘）**：
+   - 保留 **最近 7 天每日快照** + **最近 4 周每周快照** + **最近 12 个月每月快照**（当前数据库 ~300KB，整年快照合计 < 10MB）。
+3. **WebDAV 异地自动同步**：若已配置有效 WebDAV 凭据，每日热备完成后自动同步一份 `schemaVersion = 4` 全量 JSON 快照至云端（失败仅记日志与告警态，不阻塞主服务）。
+4. **管理台可见性**：在「设置 → 数据与备份」展示最近自动备份时间、文件数、最近 WebDAV 同步结果与一键立即备份按钮。
 
 ---
 
-## 7. 验证与上线标准
+## 6. 无损迁移与必守测试不变量
 
-### 7.1 必补单元测试（`corepack pnpm test`）
-1. **DB 迁移与完整性（`apps/api/src/database.test.ts`）**：v9→v10 自动迁移、非法 `kind` trigger 拦截、`focus_items` 两条部分唯一索引防重复校验。
-2. **Store & API（`apps/api/src/store.test.ts`、`app.test.ts`）**：
-   - `focus` 增删幂等、禁止关注已归档事件、归档自动清理 Focus、完成被关注任务自动移出并返回 `suggestedNextTasks`；
-   - `task move` 批量迁移保留 UUID/评论/历史/内部边、断开并准确上报跨事件边、同步更新 `focus_items.event_id`；
-   - `GET /api/events?focused=true` 排序与 `previewFocusTaskId` 优先锁定聚焦任务；
-   - 旧版（无 `kind` / 无 `focusItems`）与新版 JSON 备份导出/导入全兼容；Bearer Token 放行 `focus` 与 `task move` 且原有 5 个破坏性 403 硬护栏不退化。
-3. **Web UI（`apps/web/src/pages/ActivePage.test.tsx` 等）**：
-   - 首页默认展示 Focus 视图及「当前关注 / 全部活跃」切换、空态引导；
-   - `project` 默认展示 DAG、`domain/practice/collection` 默认展示轻量进展卡（含最新评论）+ 隐藏进度条 + 点击「展开 DAG」切换正常；
-   - `EventsPage` 类型筛选与 `EventFormDialog` 类型创建。
-4. **CLI（`packages/cli/src/*.test.ts`）**：`focus list/add/rm`、`task move` 汇总与断边输出、`brief` 默认 Focus 视图与 `--cache` 紧凑输出、`brief` Ready Queue 仅从 `project` 抽取。
+### 6.1 两阶段隔离执行（绝不混跑）
+1. **Stage A · 技术迁移（停写 → 双快照 → 副本演练 → 正式升库）**：
+   - 先冻结写入，做 SQLite 一致性热备 + HTTP JSON v3 全量导出，实测记录每表精确行数与按 ID 排序摘要；
+   - `createDatabase` 版本拒绝逻辑**先于任何建表 SQL**；
+   - 单事务执行 `v9 → v10` 迁移：`events` 加 `kind='project'`/`summary=NULL`/`revision=1`；`tasks` 加 `revision=1`/`archived_at=NULL` 并逐值迁出坐标至 `task_layouts`；`task_comments` 全量无损迁入 `comments`（保留 UUID/正文/时间、`kind='note'`、`event_id_at_record=NULL`）；`dependencies` 去掉冗余 `event_id` 并补 `retired_at=NULL`；新建 `focus_items`、`event_relations`、`task_moves`、`operation_receipts`；事务尾断言所有旧表行数/ID 零丢失后再写入 `user_version = 10`；
+   - JSON 备份升级至 `schemaVersion = 4`，显式实现 `v3 → v4` 适配器，导入前在内存/暂存库全量校验（UUID 唯一、FK、活跃 DAG 无环/同事件、Focus/Comment/Relation XOR、收据合法）再单事务替换，**绝不静默丢弃坏记录**；单事件导出明确区分分享包，禁止直接喂给覆盖全库的 `importBackup`。
+2. **Stage B · 线上 23 事件无损盘面重构（仅在 v10 线上稳跑后通过 HTTP/MCP 执行）**：
+   - 全程使用 `task move`（保留原 UUID/评论/历史/内部边）与软归档/退役（假 `活跃标记` 与假 `完成报销` 节点软归档、相关假边软退役，零历史销毁）；
+   - 保留 10 张技术 `domain`，从 `课题组横向` 无损拆出 3 张科研 `project`（`VLM 台风`、`全球降雨标注`、`农业大模型调研`），新建 `2027 暑期实习 · 大模型推理优化`（`follows` `硕士阶段实习`，`contributes_to` `CUDA/NCU` 与 `SGLang`）、`技术博客 · GDN 量化`、`ml-colab 架构优化`，把 `英语/运动/音乐/算法训练` 设为 `practice`，把 `Inbox / Someday / 课题组报销` 设为 `collection`，收拢领域标签并初始化首批 `Focus`。
 
-### 7.2 发布与验收流水线
-1. 本地 `build` / `typecheck` / `test` / `lint` 全部通过（0 错误）；
-2. 提交并推送至 `origin/codex/secure-access-frp-caddy`；
-3. `545server1` 上先用 Python `sqlite3` backup API 备份 `data/sagnex.sqlite` → `git pull` → `./sagnex.sh update` → 确认 `api / web / caddy` 全部 `healthy` → 本机跑 `sagnex.cmd doctor`；
-4. 确认线上升级平滑无误后，再执行 **Step 2** 的 23 事件无损盘面重构。
+### 6.2 必守测试不变量
+- **迁移零丢失**：v9→v10 迁移前后所有旧事件、任务、评论、状态变更、依赖边的 UUID 与原有字段逐值一致；fresh schema 与 migrated schema 约束等价；注入故障完整回滚。
+- **备份等价**：`v3 → v4` 适配无损、`v4 export → import → export` 规范化等价，不截断历史正文、不覆盖时间戳。
+- **领域与并发不变量**：Focus 增删零状态副作用；任务完成自动移出任务级 Focus 并返回后继；非 `project` 无 `projectExecutionStatus`；`not_started → completed` 一次直达且受 409 软依赖约束；拖布局不改 `tasks.updated_at/revision`；CAS `expectedRevision` 并发冲突 409；`Idempotency-Key` 同键重放零重复副作用、异请求 409。
+- **迁移与安全不变量**：`task move` 保留 UUID/评论/历史/内部边，边界边未确认 409、确认后退役留痕，`task_moves` 与 Focus/Relation 跟随准确；普通 Token 阻断高危删除/覆盖路由且不可绕过；定时热备与 GFS 滚动清理在单测中可验证。

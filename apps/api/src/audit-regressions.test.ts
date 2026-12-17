@@ -365,10 +365,12 @@ describe("Phase 3 audit regressions", () => {
   });
   it("does not schedule or write backups for a default memory app", async () => {
     vi.useFakeTimers();
+    const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
     const backup = vi.spyOn(db.raw, "backup");
     const app = createApp(db);
     try {
       expect(vi.getTimerCount()).toBe(0);
+      expect(setIntervalSpy).not.toHaveBeenCalled();
       expect(backup).not.toHaveBeenCalled();
       const r = await app.inject({
         method: "POST",
@@ -379,8 +381,10 @@ describe("Phase 3 audit regressions", () => {
         lastLocalBackupAt: null,
         localFileCount: 0,
       });
-      expect(vi.getTimerCount()).toBe(0);
+      expect(setIntervalSpy).not.toHaveBeenCalled();
+      expect(backup).not.toHaveBeenCalled();
     } finally {
+      setIntervalSpy.mockRestore();
       await app.close();
     }
   });

@@ -8,11 +8,11 @@
     "node": ">=20"
   },
   "scripts": {
-    "dev": "pnpm --filter @sagnex/contracts build && concurrently -k -n api,web -c green,blue \"pnpm --filter @sagnex/api dev\" \"pnpm --filter @sagnex/web dev\"",
+    "dev": "pnpm --filter @sagnex/contracts build && pnpm --filter @sagnex/core build && concurrently -k -n api,web -c green,blue \"pnpm --filter @sagnex/api dev\" \"pnpm --filter @sagnex/web dev\"",
     "build": "pnpm -r --sort build",
-    "typecheck": "pnpm --filter @sagnex/contracts build && pnpm -r --if-present typecheck",
+    "typecheck": "pnpm --filter @sagnex/contracts build && pnpm --filter @sagnex/core build && pnpm --filter @sagnex/sdk build && pnpm -r --if-present typecheck",
     "lint": "eslint .",
-    "test": "pnpm --filter @sagnex/contracts build && pnpm -r --if-present test",
+    "test": "pnpm --filter @sagnex/contracts build && pnpm --filter @sagnex/core build && pnpm --filter @sagnex/sdk build && pnpm -r --if-present test",
     "test:e2e": "playwright test"
   },
   "devDependencies": {

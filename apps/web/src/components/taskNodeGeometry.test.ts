@@ -4,7 +4,7 @@ import { findFreeTaskPosition, FLOW_NODE_HEIGHT, FLOW_NODE_WIDTH } from './taskN
 const viewport = { x: 0, y: 0, width: 1200, height: 800 };
 
 describe('findFreeTaskPosition', () => {
-  it('matches the editor card',()=>expect([FLOW_NODE_WIDTH,FLOW_NODE_HEIGHT]).toEqual([236,88]));
+  it('matches the editor card',()=>expect([FLOW_NODE_WIDTH,FLOW_NODE_HEIGHT]).toEqual([236,96]));
   it('uses the visible center when it is free', () => {
     expect(findFreeTaskPosition({ x: 600, y: 400 }, [], viewport)).toEqual({
       x: 600 - FLOW_NODE_WIDTH / 2,

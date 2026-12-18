@@ -50,6 +50,7 @@ import {
   LayoutTemplate,
   List,
   Maximize2,
+  MessageCircle,
   MoreHorizontal,
   PauseCircle,
   Pin,
@@ -102,6 +103,7 @@ type TaskNodeData = {
   statusChangedAt: string;
   archived: boolean;
   isFocused: boolean;
+  previewCount: number;
 };
 type TaskFlowNode = Node<TaskNodeData, 'task'>;
 type EditorViewMode = 'canvas' | 'list';
@@ -184,10 +186,17 @@ function TaskNode({ id, data, selected }: NodeProps<TaskFlowNode>) {
       )}
       {data.description && <p>{data.description}</p>}
       <span className="task-node-foot">
-        <span>
+        <span className="node-status">
           <StatusIcon />
           {statusLabel}
         </span>
+        {data.isFocused && <Pin className="node-focus" aria-label="已关注" />}
+        {data.previewCount > 0 && (
+          <span className="node-comments" title="任务评论">
+            <MessageCircle aria-hidden="true" />
+            {data.previewCount >= 3 ? '3+' : data.previewCount}
+          </span>
+        )}
       </span>
       {isHead && hp?.isDerived && (
         <span className="head-progress-track" aria-hidden="true">
@@ -217,9 +226,9 @@ const miniMapStrokes: Record<TaskStatus, string> = {
   paused: '#a85e12',
   completed: '#28748f'
 };
-const MINI_MAP_WIDTH = 220;
-const MINI_MAP_HEIGHT = 140;
-const MINI_MAP_PADDING = 12;
+const MINI_MAP_WIDTH = 156;
+const MINI_MAP_HEIGHT = 100;
+const MINI_MAP_PADDING = 8;
 const MINI_MAP_ASPECT_RATIO = (MINI_MAP_WIDTH - MINI_MAP_PADDING * 2) / (MINI_MAP_HEIGHT - MINI_MAP_PADDING * 2);
 
 function CanvasMiniMap({
@@ -765,9 +774,14 @@ function Editor({
   );
   const previews = useMemo(() => {
     const map = new Map<string, EventGraph['previewLatestComments'][number]>();
-    for (const c of graph.previewLatestComments ?? [])
-      if (c.taskId && c.createdAt > (map.get(c.taskId)?.createdAt ?? '')) map.set(c.taskId, c);
-    return map;
+    // The event preview contains at most three comments for each task.
+    const counts = new Map<string, number>();
+    for (const c of graph.previewLatestComments ?? []) {
+      if (!c.taskId) continue;
+      counts.set(c.taskId, (counts.get(c.taskId) ?? 0) + 1);
+      if (c.createdAt > (map.get(c.taskId)?.createdAt ?? '')) map.set(c.taskId, c);
+    }
+    return { latest: map, counts };
   }, [graph.previewLatestComments]);
   const mappedNodes = useMemo<TaskFlowNode[]>(
     () =>
@@ -778,7 +792,8 @@ function Editor({
         position: { x: task.positionX, y: task.positionY },
         data: {
           title: task.title,
-          description: previews.get(task.id)?.content.trim() || task.description.trim(),
+          previewCount: previews.counts.get(task.id) ?? 0,
+          description: previews.latest.get(task.id)?.content.trim() || task.description.trim(),
           nodeKind: task.nodeKind ?? 'task',
           headProgress: task.headProgress ?? null,
           status: task.status,
@@ -793,15 +808,19 @@ function Editor({
   const mappedEdges = useMemo<Edge[]>(() => {
     const byId = new Map(visibleTasks.map((t) => [t.id, t]));
     return visibleDependencies.map((edge) => {
-      const highlighted = topics.links.has(edge.id);
+      const source = byId.get(edge.sourceTaskId);
+      const fromHead = source?.nodeKind === 'head';
+      // Derived head status covers the whole topic. Tint only its active branches.
+      const active =
+        byId.get(edge.targetTaskId)?.status === 'in_progress' || (!fromHead && source?.status === 'in_progress');
+      const highlighted = topics.links.has(edge.id) || edgeMenu?.id === edge.id || (!topics.focus.size && active);
       const opacity = topics.focus.size
         ? highlighted
           ? 1
           : 0.25
-        : byId.get(edge.sourceTaskId)?.status === 'completed'
+        : !highlighted && source?.status === 'completed'
           ? 0.42
           : 1;
-      const fromHead = byId.get(edge.sourceTaskId)?.nodeKind === 'head';
       return {
         id: edge.id,
         selected: edgeMenu?.id === edge.id,
@@ -809,12 +828,12 @@ function Editor({
         target: edge.targetTaskId,
         markerEnd: fromHead
           ? 'topic-dot-' + (highlighted ? 'green' : 'muted')
-          : { type: MarkerType.ArrowClosed, color: highlighted ? 'var(--green)' : '#829087' },
+          : { type: MarkerType.ArrowClosed, color: highlighted ? '#137A55' : '#8FA197' },
         style: {
           opacity,
           strokeDasharray: fromHead ? '5 4' : undefined,
-          stroke: highlighted ? 'var(--green)' : fromHead ? '#8494a0' : '#829087',
-          strokeWidth: highlighted ? 2.3 : fromHead ? 1.5 : 1.8
+          stroke: highlighted ? '#137A55' : fromHead ? '#7D93A5' : '#8FA197',
+          strokeWidth: highlighted ? 2.2 : 1.6
         },
         className: fromHead ? 'edge-head-expand' : undefined,
         animated: false
@@ -1260,6 +1279,7 @@ function Editor({
     return { x, y };
   }
   const source = nodes.find((n) => n.id === draft?.source);
+  const draftCenterY = FLOW_NODE_HEIGHT / 2 - 2;
   const slot = source ? draftPosition(source) : null;
   const statusInfo = getEventStatusLabel(graph);
   return (
@@ -1676,13 +1696,21 @@ function Editor({
                   proOptions={{ hideAttribution: true }}
                 >
                   <CanvasTopics model={topics} nodes={nodes} viewport={viewport} />
-                  <Background gap={20} size={1} />
+                  <Background gap={22} size={1.1} color="rgba(19, 122, 85, 0.11)" />
                   <Controls showInteractive={false} showFitView={false} />
                   {draft && source && slot && (
                     <ViewportPortal>
                       <div className="draft-card nodrag nopan" style={{ left: slot.x, top: slot.y }}>
                         <svg className="draft-link" aria-hidden="true">
-                          <path d={'M -114 ' + (42 + source.position.y - slot.y) + ' h 56 V 42 H 0'} />
+                          <path
+                            d={
+                              'M -114 ' +
+                              (draftCenterY + source.position.y - slot.y) +
+                              ' h 56 V ' +
+                              draftCenterY +
+                              ' H 0'
+                            }
+                          />
                         </svg>
                         <input
                           autoFocus
@@ -1845,6 +1873,7 @@ function Editor({
             ).map(([action, label]) => (
               <button
                 key={action}
+                className={action === 'archive' ? 'batch-archive' : undefined}
                 disabled={action === 'restore' ? !archivedCount : !activeIds.length}
                 onClick={() => void batch(action)}
               >
@@ -1880,12 +1909,15 @@ function Editor({
         )}
         {(selectedTask || details) && (
           <aside className="inspector" inert={busy}>
-            <button className="icon-button drawer-close" aria-label="收起详情" onClick={() => select([])}>
-              <X />
-            </button>
+            {!selectedTask && (
+              <button className="icon-button drawer-close" aria-label="收起详情" onClick={() => select([])}>
+                <X />
+              </button>
+            )}
             {selectedTask ? (
               <TaskInspector
                 key={selectedTask.id}
+                onClose={() => select([])}
                 graph={graph}
                 task={selectedTask}
                 isTaskFocused={focusedTaskSet.has(selectedTask.id)}

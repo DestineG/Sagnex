@@ -1,6 +1,6 @@
 import { isSavingField, submitInspectorDraft, useInspectorDraft } from './useInspectorDraft';
 import type { Comment, CommentKind, EventGraph, StateChange, Task, TaskNodeKind, TaskStatus } from '@sagnex/contracts';
-import { Archive, ArchiveRestore, Bookmark, Check, MoveRight, Pause, Pin, PinOff, Play, Send } from 'lucide-react';
+import { Archive, ArchiveRestore, Bookmark, Check, MoveRight, Pause, Pin, PinOff, Play, Send, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, commentKindText, formatDate, taskStatusText } from '../../api';
 import { EmojiTextInput } from '../EmojiTextInput';
@@ -28,6 +28,7 @@ interface TaskInspectorProps {
   onTransition: (status: TaskStatus, comment: string, onSuccess: () => void) => void;
   onToggleTaskFocus: () => void;
   onCreateComment: (content: string, kind: CommentKind, onSuccess: () => void) => void;
+  onClose?: () => void;
   onDisconnect?: (id: string) => void;
   onSelectTask: (id: string) => void;
   onArchiveTask: (archived: boolean) => void;
@@ -55,6 +56,7 @@ export function TaskInspector({
   onTransition,
   onToggleTaskFocus,
   onCreateComment,
+  onClose,
   onDisconnect,
   onSelectTask,
   onArchiveTask,
@@ -190,7 +192,7 @@ export function TaskInspector({
   return (
     <div className="inspector-content">
       <section>
-        <div className="inspector-section-head">
+        <div className="inspector-section-head task-heading">
           <p className="inspector-label">{isHead ? '头节点信息' : '任务信息'}</p>
           {!readOnly && (
             <button
@@ -212,71 +214,76 @@ export function TaskInspector({
               )}
             </button>
           )}
-        </div>
-        <details>
-          <summary aria-label="更多任务操作">···</summary>{' '}
-          {!graph.archivedAt && (
-            <section className="task-inspector-footer-actions">
-              {!task.archivedAt ? (
-                <>
-                  <button type="button" className="button small" onClick={onOpenMoveSingle}>
-                    <MoveRight />
-                    迁移到其他事件…
+          <details className="task-more">
+            <summary aria-label="更多任务操作">···</summary>
+            {!graph.archivedAt && (
+              <section className="task-inspector-footer-actions">
+                {!task.archivedAt ? (
+                  <>
+                    <button type="button" className="button small" onClick={onOpenMoveSingle}>
+                      <MoveRight />
+                      迁移到其他事件…
+                    </button>
+                    <button
+                      type="button"
+                      className="button small danger-text"
+                      disabled={archivePending}
+                      onClick={() => onArchiveTask(true)}
+                    >
+                      <Archive />
+                      {archivePending ? '归档中...' : '软归档任务'}
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="button small"
+                    disabled={archivePending}
+                    onClick={() => onArchiveTask(false)}
+                  >
+                    <ArchiveRestore />
+                    恢复任务
+                  </button>
+                )}
+              </section>
+            )}
+            {!readOnly && (
+              <div className="field compact">
+                <span>节点类型</span>
+                <div className="segmented compact" role="group" aria-label="切换节点类型">
+                  <button
+                    type="button"
+                    className={!isHead ? 'selected' : ''}
+                    disabled={kindPending}
+                    onClick={() => switchNodeKind('task')}
+                  >
+                    普通任务
                   </button>
                   <button
                     type="button"
-                    className="button small danger-text"
-                    disabled={archivePending}
-                    onClick={() => onArchiveTask(true)}
+                    className={isHead ? 'selected' : ''}
+                    disabled={kindPending}
+                    onClick={() => switchNodeKind('head')}
                   >
-                    <Archive />
-                    {archivePending ? '归档中...' : '软归档任务'}
+                    <Bookmark />
+                    头节点
                   </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  className="button small"
-                  disabled={archivePending}
-                  onClick={() => onArchiveTask(false)}
-                >
-                  <ArchiveRestore />
-                  恢复任务
-                </button>
-              )}
-            </section>
-          )}
-          {!readOnly && (
-            <div className="field compact">
-              <span>节点类型</span>
-              <div className="segmented compact" role="group" aria-label="切换节点类型">
-                <button
-                  type="button"
-                  className={!isHead ? 'selected' : ''}
-                  disabled={kindPending}
-                  onClick={() => switchNodeKind('task')}
-                >
-                  普通任务
-                </button>
-                <button
-                  type="button"
-                  className={isHead ? 'selected' : ''}
-                  disabled={kindPending}
-                  onClick={() => switchNodeKind('head')}
-                >
-                  <Bookmark />
-                  头节点
-                </button>
+                </div>
+                {isDerivedHead && (
+                  <p className="muted">
+                    切回普通任务后，将恢复其原存储状态「{taskStatusText[task.storedStatus ?? 'not_started']}
+                    」，且出边恢复为时序门控依赖。
+                  </p>
+                )}
               </div>
-              {isDerivedHead && (
-                <p className="muted">
-                  切回普通任务后，将恢复其原存储状态「{taskStatusText[task.storedStatus ?? 'not_started']}
-                  」，且出边恢复为时序门控依赖。
-                </p>
-              )}
-            </div>
+            )}
+          </details>
+          {onClose && (
+            <button type="button" className="icon-button drawer-close" aria-label="收起详情" onClick={onClose}>
+              <X />
+            </button>
           )}
-        </details>
+        </div>
         {task.archivedAt && <p className="module-notice error">该任务已软归档，恢复后可继续推进或编辑。</p>}
         {conflictMessage && (
           <div className="error-banner conflict-banner" role="alert">

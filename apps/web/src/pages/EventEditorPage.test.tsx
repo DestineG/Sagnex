@@ -1,3 +1,5 @@
+/// <reference types="node" />
+import { readFileSync } from 'node:fs';
 import type { EventGraph, EventSummary, MoveTasksPreviewResult, Task } from '@sagnex/contracts';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -191,6 +193,25 @@ describe('EventEditorPage adaptive list/canvas mode, batch move flow, and succes
     fireEvent.click(toggle);
     expect(toggle).not.toHaveClass('active');
   });
+  it('keeps the selected successor button visible and usable after pointer exit', async () => {
+    const graph = canvas();
+    const { container } = renderEditor('/events/' + graph.id);
+    await screen.findByText('重新排版');
+    const measured = { width: 236, height: 96 };
+    act(() => flow.onNodesChange!(flow.nodes!.map((n) => ({ id: n.id, type: 'dimensions', dimensions: measured }))));
+    const card = container.querySelector('.task-node')!;
+    const grow = card.querySelector<HTMLButtonElement>('.grow-task')!;
+    render(<style>{readFileSync('src/styles.css', 'utf8')}</style>);
+    expect(grow).not.toBeVisible();
+    fireEvent.click(card.closest('.react-flow__node')!);
+    await waitFor(() => expect(card).toHaveClass('selected'));
+    fireEvent.mouseLeave(card);
+    expect(grow).toBeVisible();
+    grow.focus();
+    expect(grow).toHaveFocus();
+    fireEvent.click(grow);
+    expect(screen.getByLabelText('后继任务标题')).toHaveFocus();
+  });
   it('places the draft below occupied successors and survives failed 409 refresh', async () => {
     const graph = canvas();
     vi.spyOn(api, 'createSuccessorTask').mockRejectedValue(new ApiError('conflict', 409));
@@ -198,7 +219,7 @@ describe('EventEditorPage adaptive list/canvas mode, batch move flow, and succes
     await screen.findByText('重新排版');
     vi.mocked(api.getEvent).mockRejectedValue(new Error('offline'));
     fireEvent.click(container.querySelector('.grow-task')!);
-    expect(container.querySelector('.draft-card')).toHaveStyle({ left: '348px', top: '220px' });
+    expect(container.querySelector('.draft-card')).toHaveStyle({ left: '348px', top: '228px' });
     const input = screen.getByLabelText('后继任务标题');
     fireEvent.change(input, { target: { value: 'keep me' } });
     fireEvent.keyDown(input, { key: 'Enter' });
@@ -268,7 +289,7 @@ describe('EventEditorPage adaptive list/canvas mode, batch move flow, and succes
     const action = vi.spyOn(api, 'layoutAction').mockRejectedValue(new ApiError('stale', 409, 'REVISION_CONFLICT'));
     const { container } = renderEditor('/events/' + graph.id);
     await screen.findByText('重新排版');
-    const measured = { width: 236, height: 88 };
+    const measured = { width: 236, height: 96 };
     act(() => flow.onNodesChange!(flow.nodes!.map((n) => ({ id: n.id, type: 'dimensions', dimensions: measured }))));
     const viewport = container.querySelector('.react-flow__viewport')!;
     const before = viewport.getAttribute('style');

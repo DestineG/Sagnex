@@ -1,7 +1,7 @@
 import { getBezierPath, Position } from '@xyflow/react';
 
 export const FLOW_NODE_WIDTH = 236;
-export const FLOW_NODE_HEIGHT = 88;
+export const FLOW_NODE_HEIGHT = 96;
 export const GRAPH_EDGE_COLOR = '#829087';
 export const GRAPH_EDGE_WIDTH = 1.8;
 

@@ -69,7 +69,7 @@ export function CanvasTopics({
             markerWidth={8}
             markerHeight={8}
           >
-            <circle cx={4} cy={4} r={3.2} fill={tone === 'green' ? 'var(--green)' : '#8494a0'} />
+            <circle cx={4} cy={4} r={3.2} fill={tone === 'green' ? '#137A55' : '#7D93A5'} />
           </marker>
         ))}
       </defs>
@@ -92,8 +92,10 @@ export function CanvasTopics({
                 y={y}
                 width={width}
                 height={height}
-                rx={14}
-                fill="rgba(107, 125, 140, 0.045)"
+                rx={16}
+                fill="rgba(19, 122, 85, 0.055)"
+                stroke="rgba(19, 122, 85, 0.13)"
+                strokeWidth={1}
               />
             </g>
           );

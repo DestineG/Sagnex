@@ -20,19 +20,19 @@ it('orders components by creation time and singles in a separate stable grid', (
   expect(computeAutoLayout([...tasks].reverse(), [...deps].reverse())).toEqual(result);
   const point = (id: string) => result.find((p) => p.taskId === id)!;
   expect(point('old')).toBeUndefined();
-  expect(point('z')).toMatchObject({ x: 0, y: 532 });
+  expect(point('z')).toMatchObject({ x: 0, y: 556 });
   expect(point('y').x).toBe(348);
-  expect(Math.abs(point('b').y - point('c').y)).toBe(140);
+  expect(Math.abs(point('b').y - point('c').y)).toBe(148);
   const main = result.filter((p) => 'abcdezy'.includes(p.taskId));
-  expect(point('i').y).toBe(Math.max(...main.map((n) => n.y)) + 88 + 128);
+  expect(point('i').y).toBe(Math.max(...main.map((n) => n.y)) + 96 + 128);
   expect(point('j').x - point('i').x).toBe(284);
-  expect(point('x').y - point('i').y).toBe(128);
+  expect(point('x').y - point('i').y).toBe(136);
   for (const a of result)
-    for (const b of result) if (a !== b) expect(Math.abs(a.x - b.x) >= 236 || Math.abs(a.y - b.y) >= 88).toBe(true);
+    for (const b of result) if (a !== b) expect(Math.abs(a.x - b.x) >= 236 || Math.abs(a.y - b.y) >= 96).toBe(true);
 });
 it('uses 108px between shelves and starts isolated cards at the origin', () => {
   const packed = computeAutoLayout(nodes('a', 'b', 'c', 'd'), [edge('a', 'b'), edge('c', 'd')]);
-  expect(packed[2]?.y).toBe(196);
+  expect(packed[2]?.y).toBe(204);
   expect(computeAutoLayout(nodes('i'), [])).toEqual([{ taskId: 'i', x: 0, y: 0 }]);
 });
 it('replicates SDK layer ordering by real task IDs', () => {
@@ -82,7 +82,7 @@ it('keeps group offsets and checks fallback collisions when bounded on the right
   const existing = Array.from({ length: 25 * 14 }, (_, i) => ({
     taskId: String(i),
     x: limit - (i % 14) * 284,
-    y: (Math.floor(i / 14) - 12) * 128
+    y: (Math.floor(i / 14) - 12) * 136
   }));
   existing.push({ taskId: 'corner', x: -limit, y: -limit });
   const [a, b] = placeNodesWithoutOverlap(
@@ -96,7 +96,7 @@ it('keeps group offsets and checks fallback collisions when bounded on the right
   expect(a!.x - b!.x).toBe(284);
   for (const p of [a!, b!]) {
     expect(Math.max(Math.abs(p.x), Math.abs(p.y))).toBeLessThanOrEqual(limit);
-    expect(existing.some((n) => Math.abs(n.x - p.x) < 260 && Math.abs(n.y - p.y) < 112)).toBe(false);
+    expect(existing.some((n) => Math.abs(n.x - p.x) < 260 && Math.abs(n.y - p.y) < 120)).toBe(false);
   }
 });
 
@@ -111,9 +111,9 @@ it('keeps empty heads among chronological components even beyond the graph budge
   const result = computeAutoLayout(tasks, [edge('a', 'b')]);
   expect(result.slice(0, 4).map((p) => [p.taskId, p.x, p.y])).toEqual([
     ['z', 0, 0],
-    ['a', 0, 196],
-    ['b', 348, 196],
-    ['h', 0, 392]
+    ['a', 0, 204],
+    ['b', 348, 204],
+    ['h', 0, 408]
   ]);
-  expect(result[4]!.y).toBeGreaterThan(480);
+  expect(result[4]!.y).toBeGreaterThan(504);
 });

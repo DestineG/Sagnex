@@ -1106,9 +1106,9 @@ export class SagnexStore {
         taskId: t.id,
         x: t.positionX,
         y: t.positionY,
-        // The frozen Web canvas uses fixed 236 x 88 nodes (taskNodeGeometry).
+        // The frozen Web canvas uses fixed 236 x 96 nodes (taskNodeGeometry).
         width: 236,
-        height: 88,
+        height: 96,
       })),
     });
     const source = this.require<C.EventRecord>("events", p.sourceEventId),

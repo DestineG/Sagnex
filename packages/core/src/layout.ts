@@ -2,7 +2,9 @@ import dagre from '@dagrejs/dagre';
 import { computeTopologicalLayers } from './dag.js';
 import type { TaskLayout } from '@sagnex/contracts';
 const FLOW_NODE_WIDTH = 236,
-  FLOW_NODE_HEIGHT = 88;
+  FLOW_NODE_HEIGHT = 96;
+const GRID_STEP_Y = FLOW_NODE_HEIGHT + 40;
+const BUCKET_HEIGHT = FLOW_NODE_HEIGHT + 24;
 type FlowPosition = { x: number; y: number };
 type Item = {
   id: string;
@@ -131,7 +133,7 @@ export function computeAutoLayout(tasks: readonly Item[], dependencies: readonly
       continue;
     }
     const edges = ids.flatMap((id) => outgoing.get(id) ?? []);
-    const columns = Math.ceil(Math.sqrt((ids.length * TARGET_ASPECT_RATIO * 128) / 284));
+    const columns = Math.ceil(Math.sqrt((ids.length * TARGET_ASPECT_RATIO * GRID_STEP_Y) / 284));
     const grid =
       ids.length === 1 ||
       ids.length > 300 ||
@@ -141,7 +143,7 @@ export function computeAutoLayout(tasks: readonly Item[], dependencies: readonly
         edges.map(([sourceTaskId, targetTaskId]) => ({ sourceTaskId, targetTaskId }))
       );
     const points = grid
-      ? ids.map((id, i) => ({ id, x: (i % columns) * 284, y: Math.floor(i / columns) * 128 }))
+      ? ids.map((id, i) => ({ id, x: (i % columns) * 284, y: Math.floor(i / columns) * GRID_STEP_Y }))
       : layoutSingleComponent(ids, edges);
     let bottom = top;
     for (const { id, x, y } of points) {
@@ -153,7 +155,9 @@ export function computeAutoLayout(tasks: readonly Item[], dependencies: readonly
   }
   if (top) top += 128 - COMPONENT_GAP_Y;
   const columns = width >= 1092 ? 5 : 4;
-  singles.forEach((id, i) => result.set(id, { x: (i % columns) * 284, y: top + Math.floor(i / columns) * 128 }));
+  singles.forEach((id, i) =>
+    result.set(id, { x: (i % columns) * 284, y: top + Math.floor(i / columns) * GRID_STEP_Y })
+  );
   return [...result].map(([taskId, point]) => ({ taskId, ...point }));
 }
 
@@ -166,7 +170,7 @@ export function placeNodesWithoutOverlap(
   const incoming = incomingTasks.filter((t) => !t.archivedAt).sort((a, b) => compare(a.id, b.id));
   if (!incoming.length) return [];
   const overlaps = (a: FlowPosition, b: FlowPosition, pad = 0) =>
-    Math.abs(a.x - b.x) < 236 + pad && Math.abs(a.y - b.y) < 88 + pad;
+    Math.abs(a.x - b.x) < FLOW_NODE_WIDTH + pad && Math.abs(a.y - b.y) < FLOW_NODE_HEIGHT + pad;
   const existing = new Map(existingNodes.map((n) => [n.taskId, n]));
   const ids = new Set(incoming.map((t) => t.id));
   const predecessor = dependencies
@@ -204,14 +208,14 @@ export function placeNodesWithoutOverlap(
   };
   const cells = new Map<string, TaskLayout[]>();
   for (const n of existingNodes) {
-    const key = Math.floor(n.x / 260) + ',' + Math.floor(n.y / 112);
+    const key = Math.floor(n.x / 260) + ',' + Math.floor(n.y / BUCKET_HEIGHT);
     if (!cells.has(key)) cells.set(key, []);
     cells.get(key)!.push(n);
   }
   const blocked = (n: TaskLayout) => {
     for (let i = -1; i <= 1; i++)
       for (let j = -1; j <= 1; j++) {
-        const key = Math.floor(n.x / 260) + i + ',' + (Math.floor(n.y / 112) + j);
+        const key = Math.floor(n.x / 260) + i + ',' + (Math.floor(n.y / BUCKET_HEIGHT) + j);
         if (cells.get(key)?.some((b) => overlaps(n, b, 24))) return true;
       }
     return false;
@@ -220,13 +224,13 @@ export function placeNodesWithoutOverlap(
     for (let dx = r; dx >= -r; dx--)
       for (let dy = -r; dy <= r; dy++) {
         if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
-        const candidate = shift(anchor.x + dx * 284, anchor.y + dy * 128);
+        const candidate = shift(anchor.x + dx * 284, anchor.y + dy * GRID_STEP_Y);
         if (!candidate.some(blocked)) return candidate;
       }
   const outside = shift(right + origin.x - minX, anchor.y);
   if (!outside.some(blocked)) return outside;
   // At the right boundary scan legal translations, including both endpoints.
-  for (let y = -limit - minY; ; y = Math.min(y + 128, limit - maxY)) {
+  for (let y = -limit - minY; ; y = Math.min(y + GRID_STEP_Y, limit - maxY)) {
     for (let x = -limit - minX; ; x = Math.min(x + 284, limit - maxX)) {
       const candidate = shift(origin.x + x, origin.y + y);
       if (!candidate.some(blocked)) return candidate;

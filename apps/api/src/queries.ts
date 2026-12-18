@@ -14,10 +14,12 @@ export class Queries {
         cursor: q.cursor,
       }),
       tasks = s.tasks(),
+      deps = s.all<C.Dependency>("dependencies"),
       focus = collectFocusWorkspace(
         s.all<C.EventRecord>("events"),
         tasks,
         s.all<C.FocusItem>("focus_items"),
+        deps,
       );
     return {
       ...events,
@@ -25,7 +27,7 @@ export class Queries {
       workspace,
       readyTasks: computeReadyTasks(
         tasks,
-        s.all<C.Dependency>("dependencies"),
+        deps,
         q.mode === "focus"
           ? focus.taskIds
           : new Set(
@@ -158,7 +160,7 @@ export class Queries {
           ">=? AND " +
           time +
           "<=?" +
-          (table === "tasks" ? " AND status='completed'" : "") +
+          (table === "tasks" ? " AND status='completed' AND node_kind='task'" : "") +
           after +
           " ORDER BY " +
           time +

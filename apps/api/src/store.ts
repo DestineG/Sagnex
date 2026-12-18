@@ -7,6 +7,10 @@ import {
   planTaskMove,
   adaptBackupV3ToV4,
   validateBackupV4Integrity,
+  hydrateDerivedTasks,
+  isHeadNode,
+  resolveEffectivePrerequisites,
+  resolveEffectiveSuccessors,
 } from "@sagnex/core";
 import { randomUUID, createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -163,22 +167,30 @@ export class SagnexStore {
       );
     return { found: true, value: JSON.parse(receipt.responseJson) as T };
   }
-  tasks(eventId?: string): C.Task[] {
+  rawTasks(eventId?: string): C.Task[] {
     return this.all<C.TaskRecord>(
       "tasks",
       eventId ? "event_id=?" : "1",
       eventId ? [eventId] : [],
     ).map((t) => {
       const l = this.all("task_layouts", "task_id=?", [t.id])[0];
-      return { ...t, positionX: l.x, positionY: l.y };
+      return {
+        ...t,
+        nodeKind: t.nodeKind ?? "task",
+        positionX: l.x,
+        positionY: l.y,
+      };
     });
   }
-  task(id: string) {
+  tasks(eventId?: string): C.Task[] {
+    const raw = this.rawTasks(eventId);
+    const deps = this.all<C.Dependency>("dependencies", "retired_at IS NULL");
+    return hydrateDerivedTasks(raw, deps);
+  }
+  task(id: string): C.Task {
     const t = this.require<C.TaskRecord>("tasks", id);
-    const layout = this.all<C.TaskLayout>("task_layouts", "task_id=?", [
-      id,
-    ])[0]!;
-    return { ...t, positionX: layout.x, positionY: layout.y };
+    const allInEvent = this.tasks(t.eventId);
+    return allInEvent.find((x) => x.id === id)!;
   }
   assertEventWritable(id: string) {
     if (this.require<C.EventRecord>("events", id).archivedAt)
@@ -382,6 +394,7 @@ export class SagnexStore {
       eventId,
       title: p.title,
       description: p.description,
+      nodeKind: p.nodeKind,
       status: "not_started",
       archivedAt: null,
       createdAt: at,
@@ -398,8 +411,12 @@ export class SagnexStore {
       t = this.task(id);
     this.assertTaskWritable(t);
     this.cas(t, p.expectedRevision);
-    const { expectedRevision: _, ...values } = p;
+    if (p.expectedEventRevision !== undefined) {
+      this.cas(this.require<C.EventRecord>("events", t.eventId), p.expectedEventRevision);
+    }
+    const { expectedRevision: _, expectedEventRevision: _e, ...values } = p;
     void _;
+    void _e;
     this.update("tasks", id, {
       ...values,
       revision: t.revision + 1,
@@ -463,29 +480,33 @@ export class SagnexStore {
       eventIdAtRecord: t.eventId,
     });
     let focusRemoved = false;
-    if (p.toStatus === "completed")
+    if (p.toStatus === "completed") {
       focusRemoved =
         this.context.raw
           .prepare("DELETE FROM focus_items WHERE task_id=?")
           .run(id).changes > 0;
+      // Also auto-remove focus from any focused head node that just became completed!
+      const updatedEventTasks = this.tasks(t.eventId);
+      for (const h of updatedEventTasks) {
+        if (isHeadNode(h) && h.headProgress?.isDerived && h.status === "completed") {
+          this.context.raw
+            .prepare("DELETE FROM focus_items WHERE task_id=?")
+            .run(h.id);
+        }
+      }
+    }
     this.touch(t.eventId);
+    const latestTasks = this.tasks(t.eventId);
+    const effectiveSuccs =
+      p.toStatus === "completed"
+        ? resolveEffectiveSuccessors(id, latestTasks, deps).filter(
+            (s) => !s.archivedAt && s.status !== "completed",
+          )
+        : [];
     return {
       task: this.task(id),
       focusRemoved,
-      suggestedNextTasks:
-        p.toStatus === "completed"
-          ? tasks.filter(
-              (t) =>
-                !t.archivedAt &&
-                t.status !== "completed" &&
-                deps.some(
-                  (d) =>
-                    !d.retiredAt &&
-                    d.sourceTaskId === id &&
-                    d.targetTaskId === t.id,
-                ),
-            )
-          : [],
+      suggestedNextTasks: effectiveSuccs,
     };
   }
   updateLayout(eventId: string, input: C.UpdateLayoutInput) {
@@ -606,8 +627,8 @@ export class SagnexStore {
     const events = this.all<C.EventRecord>("events"),
       tasks = this.tasks(),
       items = this.all<C.FocusItem>("focus_items"),
-      groups = collectFocusWorkspace(events, tasks, items),
-      deps = this.all<C.Dependency>("dependencies");
+      deps = this.all<C.Dependency>("dependencies"),
+      groups = collectFocusWorkspace(events, tasks, items, deps);
     const enrich = (group: (typeof groups.groups)[number]) => ({
       event: this.summary(group.event.id, true),
       tasks: group.tasks,
@@ -620,18 +641,11 @@ export class SagnexStore {
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
         .slice(0, 3),
       blockers: group.tasks
+        .filter((t) => !isHeadNode(t))
         .map((t) => ({
           taskId: t.id,
-          prerequisites: tasks.filter(
-            (p) =>
-              !p.archivedAt &&
-              p.status !== "completed" &&
-              deps.some(
-                (d) =>
-                  !d.retiredAt &&
-                  d.targetTaskId === t.id &&
-                  d.sourceTaskId === p.id,
-              ),
+          prerequisites: resolveEffectivePrerequisites(t.id, tasks, deps).filter(
+            (p) => p.status !== "completed",
           ),
         }))
         .filter((b) => b.prerequisites.length),
@@ -652,7 +666,10 @@ export class SagnexStore {
       inboxEventId: inbox?.id ?? null,
       inboxPendingCount: tasks.filter(
         (t) =>
-          t.eventId === inbox?.id && !t.archivedAt && t.status !== "completed",
+          t.eventId === inbox?.id &&
+          !t.archivedAt &&
+          !isHeadNode(t) &&
+          t.status !== "completed",
       ).length,
       stalledProjectCount: summaries.filter(
         (e) => e.projectExecutionStatus === "stalled",
@@ -944,7 +961,7 @@ export class SagnexStore {
       ids.set(t.id, copy.id);
       if (p.mode === "deep") {
         this.update("tasks", copy.id, {
-          status: t.status,
+          status: t.storedStatus ?? t.status,
           statusChangedAt: t.statusChangedAt,
         });
         for (const c of this.commentsFor("task", t.id))

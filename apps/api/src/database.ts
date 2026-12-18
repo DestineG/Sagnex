@@ -21,18 +21,32 @@ export function createDatabase(path: string): DatabaseContext {
   const raw = new Database(path);
   try {
     const version = raw.pragma("user_version", { simple: true }) as number;
-    if (version > 10)
+    if (version > 11)
       throw new Error(`Unsupported database version ${version}`);
     const exists = raw
       .prepare(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'",
       )
       .get();
-    if (exists && version !== 9 && version !== 10)
+    if (exists && version !== 9 && version !== 10 && version !== 11)
       throw new Error(
         `Unsupported legacy database version ${version}; upgrade to v9 first`,
       );
-    if (version !== 10) {
+    if (version === 10 && exists) {
+      raw.transaction(() => {
+        const cols = raw.prepare("PRAGMA table_info(tasks)").all() as { name: string }[];
+        if (!cols.some((c) => c.name === "node_kind")) {
+          raw.exec(
+            "ALTER TABLE tasks ADD COLUMN node_kind TEXT NOT NULL DEFAULT 'task' CHECK(node_kind IN ('task','head'))",
+          );
+        }
+        if ((raw.pragma("foreign_key_check") as unknown[]).length)
+          throw new Error("Migration v10->v11 foreign key check failed");
+        if (raw.pragma("integrity_check", { simple: true }) !== "ok")
+          throw new Error("Migration v10->v11 integrity check failed");
+        raw.pragma("user_version = 11");
+      })();
+    } else if (version !== 11) {
       raw.pragma("foreign_keys = OFF");
       raw.transaction(() => {
         const names = (
@@ -57,6 +71,7 @@ export function createDatabase(path: string): DatabaseContext {
             if (name === "tasks") {
               delete value.position_x;
               delete value.position_y;
+              if (!("node_kind" in value)) value.node_kind = "task";
             }
             if (name === "dependencies") delete value.event_id;
             if (name === "task_comments") {
@@ -115,7 +130,7 @@ export function createDatabase(path: string): DatabaseContext {
             "Migration domain integrity failed: " +
               JSON.stringify(integrity.issues),
           );
-        raw.pragma("user_version = 10");
+        raw.pragma("user_version = 11");
       })();
     }
     raw.pragma("foreign_keys = ON");

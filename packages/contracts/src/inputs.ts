@@ -1,12 +1,12 @@
 import { z } from 'zod';
-import { uuidSchema as id, revisionSchema, eventKindSchema, eventPrioritySchema, taskStatusSchema, commentKindSchema, focusTargetSchema, eventRelationKindSchema, taskSchema, dependencySchema, taskLayoutSchema, eventGraphSchema, taskMoveSchema } from './entities.js';
+import { uuidSchema as id, revisionSchema, eventKindSchema, eventPrioritySchema, taskStatusSchema, taskNodeKindSchema, commentKindSchema, focusTargetSchema, eventRelationKindSchema, taskSchema, dependencySchema, taskLayoutSchema, eventGraphSchema, taskMoveSchema } from './entities.js';
 const title = z.string().trim().min(1).max(160);
 const description = z.string().trim().max(2000);
 const expectedRevision = revisionSchema.optional();
 export const createEventInputSchema = z.object({ title, description: description.default(''), kind: eventKindSchema.default('project'), priority: eventPrioritySchema.default('medium'), summary: z.string().trim().max(20000).nullable().default(null), labelIds: z.array(id).default([]) });
 export const updateEventInputSchema = z.object({ title: title.optional(), description: description.optional(), kind: eventKindSchema.optional(), priority: eventPrioritySchema.optional(), summary: z.string().trim().max(20000).nullable().optional(), labelIds: z.array(id).optional(), archived: z.boolean().optional(), expectedRevision });
-export const createTaskInputSchema = z.object({ title, description: description.default(''), positionX: z.number().finite().default(80), positionY: z.number().finite().default(80), expectedRevision });
-export const updateTaskInputSchema = z.object({ title: title.optional(), description: description.optional(), expectedRevision });
+export const createTaskInputSchema = z.object({ title, description: description.default(''), nodeKind: taskNodeKindSchema.default('task'), positionX: z.number().finite().default(80), positionY: z.number().finite().default(80), expectedRevision });
+export const updateTaskInputSchema = z.object({ title: title.optional(), description: description.optional(), nodeKind: taskNodeKindSchema.optional(), expectedRevision, expectedEventRevision: revisionSchema.optional() });
 export const archiveTaskInputSchema = z.object({ archived: z.boolean().default(true), expectedRevision });
 export const transitionTaskInputSchema = z.object({ toStatus: taskStatusSchema, confirmSoftDependencies: z.boolean().default(false), comment: z.string().trim().max(500).default(''), expectedRevision });
 export const transitionTaskResultSchema = z.object({ task: taskSchema, focusRemoved: z.boolean(), suggestedNextTasks: z.array(taskSchema) });

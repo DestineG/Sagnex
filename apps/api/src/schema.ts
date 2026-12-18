@@ -44,6 +44,7 @@ CREATE TABLE tasks (
   event_id          TEXT NOT NULL REFERENCES events(id) ON DELETE RESTRICT,
   title             TEXT NOT NULL,
   description       TEXT NOT NULL DEFAULT '',
+  node_kind         TEXT NOT NULL DEFAULT 'task' CHECK(node_kind IN ('task','head')),
   status            TEXT NOT NULL CHECK(status IN ('not_started','in_progress','paused','completed')),
   archived_at       TEXT,
   created_at        TEXT NOT NULL,

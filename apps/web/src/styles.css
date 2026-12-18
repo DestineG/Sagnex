@@ -703,6 +703,21 @@ fieldset.field { padding: 0; border: 0; }
 .task-node.status-paused .task-node-foot > span { color: var(--orange); }
 .task-node.status-completed { border-color: #89bdca; border-left-color: var(--blue); background: #f0f8fa; }
 .task-node.status-completed .task-node-foot > span { color: var(--blue); }
+.task-node.is-head-node { border-left-width: 1px; border-top: 4px solid #6b7d8c; background: linear-gradient(180deg, rgba(107, 125, 140, 0.08) 0%, var(--surface) 38%); padding-bottom: 10px; }
+.task-node.is-head-node.status-in_progress { border-top-color: var(--green); border-color: #76b79c; background: linear-gradient(180deg, rgba(19, 122, 85, 0.09) 0%, #f5fbf8 42%); }
+.task-node.is-head-node.status-paused { border-top-color: var(--orange); border-color: #dfb171; background: linear-gradient(180deg, rgba(168, 94, 18, 0.09) 0%, #fffbf4 42%); }
+.task-node.is-head-node.status-completed { border-top-color: var(--blue); border-color: #89bdca; background: linear-gradient(180deg, rgba(40, 116, 143, 0.09) 0%, #f3f9fb 42%); }
+.task-node .head-node-title { display: flex; align-items: center; gap: 5px; }
+.task-node .head-node-title span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-node .head-title-icon { width: 13px; height: 13px; flex-shrink: 0; color: var(--muted-strong); }
+.task-node .head-empty-tag { opacity: 0.72; }
+.task-node .head-progress-track { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: rgba(26, 43, 33, 0.08); border-radius: 0 0 6px 6px; overflow: hidden; }
+.task-node .head-progress-fill { display: block; height: 100%; background: var(--green); transition: width 220ms ease; }
+.task-node.status-completed .head-progress-fill { background: var(--blue); }
+.task-node.status-paused .head-progress-fill { background: var(--orange); }
+.head-kind-badge { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 500; background: rgba(107, 125, 140, 0.14); color: var(--muted-strong); }
+.editor-list-row.is-head-row { background: rgba(107, 125, 140, 0.045); border-left: 3px solid #6b7d8c; }
+.task-dot.head-icon { color: #5b7080; }
 .react-flow__handle { width: 9px; height: 9px; border: 2px solid var(--surface); background: #69756e; }
 .react-flow__edge-path { stroke: #829087; stroke-width: 1.8; }
 .react-flow__edge.selected .react-flow__edge-path { stroke: var(--green); stroke-width: 2.4; }

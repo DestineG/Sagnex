@@ -82,9 +82,9 @@ describe("SQLite v10 migration", () => {
   it("rejects future versions before touching schema", () => {
     const file = path(),
       raw = new Database(file);
-    raw.pragma("user_version=11");
+    raw.pragma("user_version=12");
     raw.close();
-    expect(() => createDatabase(file)).toThrow("version 11");
+    expect(() => createDatabase(file)).toThrow("version 12");
     const check = new Database(file);
     expect(check.prepare("SELECT name FROM sqlite_master").all()).toEqual([]);
     check.close();
@@ -106,7 +106,7 @@ describe("SQLite v10 migration", () => {
     const upgraded = createDatabase(file),
       fresh = createDatabase(":memory:");
     try {
-      expect(upgraded.raw.pragma("user_version", { simple: true })).toBe(10);
+      expect(upgraded.raw.pragma("user_version", { simple: true })).toBe(11);
       for (const name of names) {
         const rows = upgraded.raw
           .prepare(

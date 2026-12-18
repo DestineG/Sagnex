@@ -1,6 +1,7 @@
 import type { Comment, EventGraph, Task, TaskStatus } from '@sagnex/contracts';
 import {
   ArchiveRestore,
+  Bookmark,
   Check,
   CheckCircle2,
   Circle,
@@ -101,10 +102,19 @@ export function EventListView({
     const isChecked = moveSet.has(task.id);
     const isTaskFocused = focusedSet.has(task.id);
 
+    const isHead = task.nodeKind === 'head';
+    const headProgress = task.headProgress ?? null;
+    const isDerivedHead = isHead && Boolean(headProgress?.isDerived);
+    const badgeLabel = isDerivedHead && headProgress?.isStalled
+      ? `待续 · ${headProgress.completed}/${headProgress.total}`
+      : isDerivedHead && headProgress
+        ? `${taskStatusText[task.status]} · ${headProgress.completed}/${headProgress.total}`
+        : taskStatusText[task.status];
+
     return (
       <div
         key={task.id}
-        className={`editor-list-row status-${task.status}${isSelected ? ' selected' : ''}${isArchived ? ' archived' : ''}`}
+        className={`editor-list-row status-${task.status}${isHead ? ' is-head-row' : ''}${isSelected ? ' selected' : ''}${isArchived ? ' archived' : ''}`}
         onClick={() => onSelectTask(task.id)}
       >
         {!readOnly && !isArchived && (
@@ -117,10 +127,11 @@ export function EventListView({
             onChange={() => onToggleMoveId(task.id)}
           />
         )}
-        <ListStatusIcon status={task.status} />
+        {isHead ? <Bookmark className="task-dot head-icon" /> : <ListStatusIcon status={task.status} />}
         <div className="editor-list-main">
           <div className="editor-list-title-row">
             <strong>{task.title}</strong>
+            {isHead && <span className="head-kind-badge">头节点</span>}
             {isTaskFocused && <span className="mini-focus-tag" title="已加入任务级关注"><Pin />关注</span>}
             {isArchived && <span className="status-badge status-archived">已归档</span>}
           </div>
@@ -134,8 +145,8 @@ export function EventListView({
           )}
         </div>
         <div className="editor-list-actions" onClick={(e) => e.stopPropagation()}>
-          <span className={`status-badge status-${task.status}`}>{taskStatusText[task.status]}</span>
-          {!readOnly && !isArchived && task.status !== 'completed' && (
+          <span className={`status-badge status-${task.status}`}>{badgeLabel}</span>
+          {!readOnly && !isArchived && !isDerivedHead && task.status !== 'completed' && (
             <button
               type="button"
               className="button small"

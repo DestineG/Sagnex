@@ -67,7 +67,7 @@ export async function executeCommand(client: SagnexClient, parsed: ParsedArgs): 
       return output(await client.updateEvent(e.id, C.updateEventInputSchema.parse({ title: s('title'), description: s('desc'), kind: s('kind'), priority: s('priority'), summary: s('summary'), labelIds: s('labels') === undefined ? undefined : await labelIds(s('labels')!), expectedRevision }), write));
     }
     case 'task': {
-      if (p[1] === 'add') return output(await client.createTask((await event(2)).id, C.createTaskInputSchema.parse({ title: required(p.slice(3).join(' '), 'task add <event> <title>'), description: s('desc'), positionX: s('x') === undefined ? undefined : Number(s('x')), positionY: s('y') === undefined ? undefined : Number(s('y')), expectedRevision }), write));
+      if (p[1] === 'add') return output(await client.createTask((await event(2)).id, C.createTaskInputSchema.parse({ title: required(p.slice(3).join(' '), 'task add <event> <title>'), description: s('desc'), nodeKind: s('node-kind'), positionX: s('x') === undefined ? undefined : Number(s('x')), positionY: s('y') === undefined ? undefined : Number(s('y')), expectedRevision }), write));
       if (p[1] === 'move') {
         const refs = arg(2, 'task move <task1,task2,...> --to <event>').split(',');
         const tasks = await Promise.all(refs.map(q => resolveTask(client, q, s('from'))));
@@ -80,7 +80,7 @@ export async function executeCommand(client: SagnexClient, parsed: ParsedArgs): 
         return output(await client.moveApply(C.moveTasksApplyInputSchema.parse({ ...input, planHash: preview.planHash, expectedSourceRevision: preview.sourceRevision, expectedTargetRevision: preview.targetRevision, retireDependencyIds: preview.boundaryDependencies.map(d => d.dependency.id), retirementReason: s('retire-reason') }), write));
       }
       if (p[1] === 'archive') return output(await client.archiveTask((await task(2)).id, { archived: f.restore !== true, expectedRevision }, write));
-      if (p[1] === 'edit') return output(await client.updateTask((await task(2)).id, C.updateTaskInputSchema.parse({ title: s('title'), description: s('desc'), expectedRevision }), write));
+      if (p[1] === 'edit') return output(await client.updateTask((await task(2)).id, C.updateTaskInputSchema.parse({ title: s('title'), description: s('desc'), nodeKind: s('node-kind'), expectedRevision }), write));
       throw new CliError('task add | edit | archive | move', 2, 'INVALID_ARGS');
     }
     case 'relation': {
@@ -116,7 +116,7 @@ export async function executeCommand(client: SagnexClient, parsed: ParsedArgs): 
     case 'doctor': {
       const health = await client.health(); const auth = await client.authStatus();
       const guards = await Promise.all(['tasks', 'events'].map(async entity => { const response = await client.probeDestructiveGuard(entity as 'tasks' | 'events'); return { entity, status: response.statusCode, body: response.json }; }));
-      const ok = health.status === 'ok' && health.service === 'sagnex' && health.version === 10 && (!auth.authRequired || auth.authenticated) && guards.every(g => g.status === 403 && (g.body as { error?: { code?: string } })?.error?.code === 'DESTRUCTIVE_BLOCKED');
+      const ok = health.status === 'ok' && health.service === 'sagnex' && typeof health.version === 'number' && health.version >= 10 && (!auth.authRequired || auth.authenticated) && guards.every(g => g.status === 403 && (g.body as { error?: { code?: string } })?.error?.code === 'DESTRUCTIVE_BLOCKED');
       return { ...output({ ok, health, auth, guards }), exitCode: ok ? 0 : 1 };
     }
     default: throw new CliError('Unknown command; use --help', 2, 'UNKNOWN_COMMAND');

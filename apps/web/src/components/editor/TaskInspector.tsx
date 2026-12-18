@@ -1,5 +1,5 @@
-import type { Comment, CommentKind, EventGraph, StateChange, Task, TaskStatus } from '@sagnex/contracts';
-import { Archive, ArchiveRestore, Check, MoveRight, Pause, Pin, PinOff, Play, Send } from 'lucide-react';
+import type { Comment, CommentKind, EventGraph, StateChange, Task, TaskNodeKind, TaskStatus } from '@sagnex/contracts';
+import { Archive, ArchiveRestore, Bookmark, Check, MoveRight, Pause, Pin, PinOff, Play, Send } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, commentKindText, formatDate, taskStatusText } from '../../api';
 import { EmojiTextInput } from '../EmojiTextInput';
@@ -17,7 +17,7 @@ interface TaskInspectorProps {
   history: StateChange[];
   comments: Comment[];
   autoFocusComment?: boolean;
-  onUpdate: (value: { title?: string; description?: string; expectedRevision?: number }) => Promise<unknown>;
+  onUpdate: (value: { title?: string; description?: string; nodeKind?: TaskNodeKind; expectedRevision?: number; expectedEventRevision?: number }) => Promise<unknown>;
   onTransition: (status: TaskStatus, comment: string, onSuccess: () => void) => void;
   onToggleTaskFocus: () => void;
   onCreateComment: (content: string, kind: CommentKind, onSuccess: () => void) => void;
@@ -147,6 +147,24 @@ export function TaskInspector({
     .filter((edge) => edge.retiredAt == null && edge.targetTaskId === task.id)
     .map((edge) => graph.tasks.find((candidate) => candidate.id === edge.sourceTaskId && candidate.archivedAt == null))
     .filter(Boolean) as Task[];
+  const incomingTopics = incoming.filter((item) => item.nodeKind === 'head');
+  const incomingDeps = incoming.filter((item) => item.nodeKind !== 'head');
+  const isHead = task.nodeKind === 'head';
+  const headProgress = task.headProgress ?? null;
+  const isDerivedHead = isHead && Boolean(headProgress?.isDerived);
+  const [kindPending, setKindPending] = useState(false);
+
+  function switchNodeKind(nextKind: TaskNodeKind) {
+    if (readOnly || kindPending || (task.nodeKind ?? 'task') === nextKind) return;
+    setKindPending(true);
+    void onUpdateRef
+      .current({
+        nodeKind: nextKind,
+        expectedRevision: task.revision,
+        expectedEventRevision: graph.revision
+      })
+      .finally(() => setKindPending(false));
+  }
 
   const transitionTo = (status: TaskStatus) => onTransition(status, statusComment, () => setStatusComment(''));
 
@@ -154,7 +172,7 @@ export function TaskInspector({
     <div className="inspector-content">
       <section>
         <div className="inspector-section-head">
-          <p className="inspector-label">任务信息</p>
+          <p className="inspector-label">{isHead ? '头节点信息' : '任务信息'}</p>
           {!readOnly && (
             <button
               type="button"
@@ -162,10 +180,38 @@ export function TaskInspector({
               disabled={focusPending}
               onClick={onToggleTaskFocus}
             >
-              {isTaskFocused ? <><PinOff />取消关注</> : <><Pin />关注此任务</>}
+              {isTaskFocused ? <><PinOff />取消关注</> : <><Pin />{isHead ? '关注此专题' : '关注此任务'}</>}
             </button>
           )}
         </div>
+        {!readOnly && (
+          <div className="field compact">
+            <span>节点类型</span>
+            <div className="segmented compact" role="group" aria-label="切换节点类型">
+              <button
+                type="button"
+                className={!isHead ? 'selected' : ''}
+                disabled={kindPending}
+                onClick={() => switchNodeKind('task')}
+              >
+                普通任务
+              </button>
+              <button
+                type="button"
+                className={isHead ? 'selected' : ''}
+                disabled={kindPending}
+                onClick={() => switchNodeKind('head')}
+              >
+                <Bookmark />头节点
+              </button>
+            </div>
+            {isDerivedHead && (
+              <p className="muted">
+                切回普通任务后，将恢复其原存储状态「{taskStatusText[task.storedStatus ?? 'not_started']}」，且出边恢复为时序门控依赖。
+              </p>
+            )}
+          </div>
+        )}
         {task.archivedAt && <p className="module-notice error">该任务已软归档，恢复后可继续推进或编辑。</p>}
         {conflictMessage && (
           <div className="error-banner conflict-banner" role="alert">
@@ -188,11 +234,23 @@ export function TaskInspector({
           <span>简介</span>
           <textarea rows={4} value={description} onChange={(event) => patchDraft({ description: event.target.value })} disabled={readOnly} />
         </label>
+        {incomingTopics.length > 0 && (
+          <div className="field compact">
+            <span>所属主题</span>
+            <div className="dependency-list">
+              {incomingTopics.map((item) => (
+                <button type="button" key={item.id} onClick={() => onSelectTask(item.id)}>
+                  {item.title}<i>{item.headProgress?.isDerived ? `${item.headProgress.completed}/${item.headProgress.total}` : taskStatusText[item.status]}</i>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
         <div className="field compact">
           <span>前置任务</span>
-          {incoming.length ? (
+          {incomingDeps.length ? (
             <div className="dependency-list">
-              {incoming.map((item) => (
+              {incomingDeps.map((item) => (
                 <button type="button" key={item.id} onClick={() => onSelectTask(item.id)}>
                   {item.title}<i>{taskStatusText[item.status]}</i>
                 </button>
@@ -206,8 +264,20 @@ export function TaskInspector({
 
       <section>
         <p className="inspector-label">状态</p>
-        <strong>{taskStatusText[task.status]}</strong>
-        {!readOnly && (
+        <strong>
+          {isDerivedHead && headProgress?.isStalled
+            ? `待续 · ${headProgress.completed}/${headProgress.total}`
+            : isDerivedHead && headProgress
+              ? `${taskStatusText[task.status]} · ${headProgress.completed}/${headProgress.total}`
+              : taskStatusText[task.status]}
+        </strong>
+        {isDerivedHead && headProgress && (
+          <p className="muted">状态由下游 {headProgress.total} 个普通子任务自动推导，无需手动切换。</p>
+        )}
+        {isHead && !isDerivedHead && (
+          <p className="muted">当前无下游子任务，可手动设置默认状态。</p>
+        )}
+        {!readOnly && !isDerivedHead && (
           <>
             <label className="field compact status-comment">
               <span>本次状态备注（可选）</span>

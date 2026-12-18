@@ -54,7 +54,7 @@ it("takes an online snapshot, retains GFS buckets and releases the timer", async
     expect(snapshot.prepare("SELECT title FROM events").get()).toEqual({
       title: "snapshot",
     });
-    expect(snapshot.pragma("user_version", { simple: true })).toBe(10);
+    expect(snapshot.pragma("user_version", { simple: true })).toBe(11);
     snapshot.close();
     vi.useFakeTimers();
     const scheduled = new BackupScheduler(context, directory, webdav, true, 1);

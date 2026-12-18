@@ -182,7 +182,7 @@ export function createApp(
   app.get("/api/health", async () => ({
     status: "ok",
     service: "sagnex",
-    version: 10,
+    version: 11,
   }));
 
   app.get("/api/auth/status", async (request, reply) => {

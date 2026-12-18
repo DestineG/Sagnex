@@ -1,6 +1,9 @@
 import type { Dependency, TaskRecord } from '@sagnex/contracts';
 import { DomainError } from './taskTransition.js';
+import { isHeadNode, resolveEffectivePrerequisites } from './headNodes.js';
+
 type Edge = Pick<Dependency, 'sourceTaskId' | 'targetTaskId' | 'retiredAt'>;
+
 export function computeTopologicalLayers(taskIds: readonly string[], dependencies: readonly Edge[]): string[][] {
   const ids = new Set(taskIds), indegree = new Map([...ids].map(id => [id, 0])), outgoing = new Map<string, string[]>();
   for (const e of dependencies) {
@@ -18,11 +21,19 @@ export function computeTopologicalLayers(taskIds: readonly string[], dependencie
   if (seen !== ids.size) throw new DomainError('CYCLE_DETECTED', 'Dependency graph contains a cycle');
   return layers;
 }
+
 export function detectCycle(taskIds: readonly string[], dependencies: readonly Edge[]): boolean {
   try { computeTopologicalLayers(taskIds, dependencies); return false; } catch (e) { if (e instanceof DomainError && e.code === 'CYCLE_DETECTED') return true; throw e; }
 }
-/** Supply the expanded Focus task IDs; kind never excludes execution candidates. */
+
+/** Supply the expanded Focus task IDs; excludes head nodes and uses transparent head pass-through prerequisites. */
 export function computeReadyTasks<T extends TaskRecord>(tasks: readonly T[], dependencies: readonly Edge[], focusedTaskIds: ReadonlySet<string>): T[] {
-  const live = new Map(tasks.filter(t => t.archivedAt == null).map(t => [t.id, t]));
-  return tasks.filter(t => t.archivedAt == null && t.status === 'not_started' && focusedTaskIds.has(t.id) && !dependencies.some(d => d.retiredAt == null && d.targetTaskId === t.id && live.has(d.sourceTaskId) && live.get(d.sourceTaskId)!.status !== 'completed'));
+  return tasks.filter(
+    t =>
+      t.archivedAt == null &&
+      !isHeadNode(t) &&
+      t.status === 'not_started' &&
+      focusedTaskIds.has(t.id) &&
+      resolveEffectivePrerequisites(t.id, tasks, dependencies).every(p => p.status === 'completed'),
+  );
 }

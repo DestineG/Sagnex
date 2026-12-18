@@ -2,9 +2,11 @@ import type {
   CommentKind,
   CopyEventInput,
   EventGraph,
+  HeadProgress,
   Label,
   SetRelationInput,
   Task,
+  TaskNodeKind,
   TaskStatus,
   UpdateEventInput
 } from '@sagnex/contracts';
@@ -30,6 +32,7 @@ import {
   Archive,
   ArchiveRestore,
   ArrowLeft,
+  Bookmark,
   CheckCircle2,
   ChevronDown,
   Circle,
@@ -88,6 +91,8 @@ import { computeAutoLayout } from '../layout';
 type TaskNodeData = {
   title: string;
   description: string;
+  nodeKind: TaskNodeKind;
+  headProgress: HeadProgress | null;
   status: TaskStatus;
   statusChangedAt: string;
   archived: boolean;
@@ -107,15 +112,35 @@ function TaskNode({ data, selected }: NodeProps<TaskFlowNode>) {
     paused: PauseCircle,
     completed: CheckCircle2
   }[data.status];
+  const isHead = data.nodeKind === 'head';
+  const hp = data.headProgress;
+  const pct = hp && hp.total > 0 ? Math.round((hp.completed / hp.total) * 100) : 0;
+  const statusLabel = isHead && hp?.isDerived && hp.isStalled
+    ? `待续 · ${hp.completed}/${hp.total}`
+    : isHead && hp?.isDerived
+      ? `${taskStatusText[data.status]} · ${hp.completed}/${hp.total}`
+      : taskStatusText[data.status];
   return (
-    <div className={`task-node status-${data.status} ${selected ? 'selected' : ''}${data.isFocused ? ' focused' : ''}`}>
+    <div className={`task-node status-${data.status}${isHead ? ' is-head-node' : ''} ${selected ? 'selected' : ''}${data.isFocused ? ' focused' : ''}`}>
       {!data.archived && <Handle type="target" position={Position.Left} />}
-      <strong>{data.title}</strong>
+      <strong className={isHead ? 'head-node-title' : undefined}>
+        {isHead && <Bookmark className="head-title-icon" />}
+        <span>{data.title}</span>
+      </strong>
       {data.description && <p>{data.description}</p>}
       <span className="task-node-foot">
-        <span><StatusIcon />{taskStatusText[data.status]}</span>
-        <time>{formatStatusDate(data.statusChangedAt)}</time>
+        <span><StatusIcon />{statusLabel}</span>
+        {isHead && !hp?.isDerived ? (
+          <time className="head-empty-tag">空分组</time>
+        ) : (
+          <time>{formatStatusDate(data.statusChangedAt)}</time>
+        )}
       </span>
+      {isHead && hp?.isDerived && (
+        <span className="head-progress-track" aria-hidden="true">
+          <span className="head-progress-fill" style={{ width: `${pct}%` }} />
+        </span>
+      )}
       {!data.archived && <Handle type="source" position={Position.Right} />}
     </div>
   );
@@ -338,19 +363,37 @@ function CanvasMiniMap({ nodes, edges, canvasWidth, canvasHeight }: { nodes: Tas
   </div>;
 }
 
-function TaskDialog({ successor, onClose, onCreate }: { successor?: boolean; onClose: () => void; onCreate: (value: { title: string; description: string }) => Promise<void> }) {
+function TaskDialog({
+  successor,
+  initialNodeKind = 'task',
+  onClose,
+  onCreate
+}: {
+  successor?: boolean;
+  initialNodeKind?: TaskNodeKind;
+  onClose: () => void;
+  onCreate: (value: { title: string; description: string; nodeKind: TaskNodeKind }) => Promise<void>;
+}) {
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
+  const [nodeKind, setNodeKind] = useState<TaskNodeKind>(initialNodeKind);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!title.trim()) return;
     setBusy(true);
-    try { await onCreate({ title: title.trim(), description: description.trim() }); } catch (cause) { setError(cause instanceof Error ? cause.message : '创建失败'); setBusy(false); }
+    try { await onCreate({ title: title.trim(), description: description.trim(), nodeKind }); } catch (cause) { setError(cause instanceof Error ? cause.message : '创建失败'); setBusy(false); }
   }
-  return <Dialog title={successor ? '新建后继任务' : '新建任务'} onClose={onClose} onSubmit={submit} submitLabel={successor ? '创建后继任务' : '添加任务'} busy={busy}>
-    <label className="field"><span>标题</span><input autoFocus value={title} onChange={(event) => setTitle(event.target.value)} maxLength={160} placeholder="任务名称" /></label>
+  return <Dialog title={successor ? '新建后继任务' : nodeKind === 'head' ? '新建头节点' : '新建任务'} onClose={onClose} onSubmit={submit} submitLabel={successor ? '创建后继任务' : nodeKind === 'head' ? '添加头节点' : '添加任务'} busy={busy}>
+    <div className="field">
+      <span>节点类型</span>
+      <div className="segmented compact" role="group" aria-label="节点类型">
+        <button type="button" className={nodeKind === 'task' ? 'selected' : ''} onClick={() => setNodeKind('task')}>普通任务</button>
+        <button type="button" className={nodeKind === 'head' ? 'selected' : ''} onClick={() => setNodeKind('head')}><Bookmark />头节点（专题入口）</button>
+      </div>
+    </div>
+    <label className="field"><span>标题</span><input autoFocus value={title} onChange={(event) => setTitle(event.target.value)} maxLength={160} placeholder={nodeKind === 'head' ? '专题或阶段名称' : '任务名称'} /></label>
     <label className="field"><span>简介</span><textarea value={description} onChange={(event) => setDescription(event.target.value)} rows={3} maxLength={2000} placeholder="可选" /></label>
     {error && <p className="error-banner">{error}</p>}
   </Dialog>;
@@ -384,7 +427,7 @@ function Editor({
   const [exportOpen, setExportOpen] = useState(false);
   const [eventActionsOpen, setEventActionsOpen] = useState(false);
   const [copyOpen, setCopyOpen] = useState(false);
-  const [taskDialog, setTaskDialog] = useState<{ sourceTaskId: string | null } | null>(null);
+  const [taskDialog, setTaskDialog] = useState<{ sourceTaskId: string | null; nodeKind?: TaskNodeKind } | null>(null);
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState('');
 
@@ -422,6 +465,8 @@ function Editor({
     data: {
       title: task.title,
       description: task.description,
+      nodeKind: task.nodeKind ?? 'task',
+      headProgress: task.headProgress ?? null,
       status: task.status,
       statusChangedAt: task.statusChangedAt,
       archived: Boolean(graph.archivedAt || task.archivedAt),
@@ -429,13 +474,21 @@ function Editor({
     }
   })), [focusedTaskSet, graph.archivedAt, visibleTasks]);
 
-  const mappedEdges = useMemo<Edge[]>(() => visibleDependencies.map((edge) => ({
-    id: edge.id,
-    source: edge.sourceTaskId,
-    target: edge.targetTaskId,
-    markerEnd: { type: MarkerType.ArrowClosed },
-    animated: false
-  })), [visibleDependencies]);
+  const mappedEdges = useMemo<Edge[]>(() => {
+    const byId = new Map(visibleTasks.map((t) => [t.id, t]));
+    return visibleDependencies.map((edge) => {
+      const fromHead = byId.get(edge.sourceTaskId)?.nodeKind === 'head';
+      return {
+        id: edge.id,
+        source: edge.sourceTaskId,
+        target: edge.targetTaskId,
+        markerEnd: fromHead ? undefined : { type: MarkerType.ArrowClosed },
+        style: fromHead ? { strokeDasharray: '5 4', stroke: '#8494a0', strokeWidth: 1.5 } : undefined,
+        className: fromHead ? 'edge-head-expand' : undefined,
+        animated: false
+      };
+    });
+  }, [visibleDependencies, visibleTasks]);
 
   const [nodes, setNodes, onNodesChange] = useNodesState<TaskFlowNode>(mappedNodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>(mappedEdges);
@@ -481,7 +534,7 @@ function Editor({
   });
 
   const createTask = useMutation({
-    mutationFn: ({ value, sourceTaskId }: { value: { title: string; description: string }; sourceTaskId: string | null }) => {
+    mutationFn: ({ value, sourceTaskId }: { value: { title: string; description: string; nodeKind?: TaskNodeKind }; sourceTaskId: string | null }) => {
       const visibleBounds = {
         x: -viewport.x / viewport.zoom,
         y: -viewport.y / viewport.zoom,
@@ -752,9 +805,14 @@ function Editor({
             </button>
           </div>
           {!graph.archivedAt && (
-            <button className="button primary" type="button" onClick={() => setTaskDialog({ sourceTaskId: null })}>
-              <Plus />任务
-            </button>
+            <>
+              <button className="button primary" type="button" onClick={() => setTaskDialog({ sourceTaskId: null, nodeKind: 'task' })}>
+                <Plus />任务
+              </button>
+              <button className="button" type="button" onClick={() => setTaskDialog({ sourceTaskId: null, nodeKind: 'head' })}>
+                <Bookmark />头节点
+              </button>
+            </>
           )}
           {viewMode === 'canvas' && !graph.archivedAt && (
             <button className="button" type="button" onClick={autoLayout}>
@@ -1018,6 +1076,7 @@ function Editor({
         {taskDialog && (
           <TaskDialog
             successor={Boolean(taskDialog.sourceTaskId)}
+            initialNodeKind={taskDialog.nodeKind ?? 'task'}
             onClose={() => setTaskDialog(null)}
             onCreate={(value) => createTask.mutateAsync({ value, sourceTaskId: taskDialog.sourceTaskId }).then(() => undefined)}
           />

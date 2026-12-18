@@ -120,6 +120,8 @@ SAGNEX_SMTP_FROM=owner@example.com
 
 `pnpm dev`、`pnpm test`、`pnpm build` 只用于源码开发和自动化验证，不属于部署启动方式。
 
+多智能体工程协作拓扑、抽象能力画像与双终审流水线规范见 [`docs/TEAM_WORKFLOW.md`](docs/TEAM_WORKFLOW.md)。
+
 ## Companion Tools
 
 Sagnex 作为长期人生与项目规划的权威主存（Main Memory + Focus L2），可与以下独立仓库配合使用（均打有 GitHub Topic `sagnex-suite`，互不合仓、无 Submodule 强绑定）：

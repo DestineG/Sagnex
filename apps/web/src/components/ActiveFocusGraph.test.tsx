@@ -25,6 +25,14 @@ const dependencies: Dependency[] = [
   { id: '00000000-0000-4000-8000-000000000006', sourceTaskId: focus.id, targetTaskId: successor.id, createdAt: focus.createdAt, retiredAt: null, retirementReason: null }
 ];
 
+function luminance(hex: string) {
+  const linear = (offset: number) => {
+    const channel = Number.parseInt(hex.slice(offset, offset + 2), 16) / 255;
+    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * linear(1) + 0.7152 * linear(3) + 0.0722 * linear(5);
+}
+
 describe('ActiveFocusGraph', () => {
   it('places comment panels beside the focus only when enough right-side space exists', () => {
     const roomy = calculateCommentPopupPosition(
@@ -46,6 +54,23 @@ describe('ActiveFocusGraph', () => {
     expect(container.querySelectorAll('.active-compact-node')).toHaveLength(2);
     expect(container.querySelectorAll('.active-focus-edges path')).toHaveLength(2);
     expect(screen.getByText('当前任务简介')).toBeInTheDocument();
+  });
+
+  it('renders the focus title, preview and status without a date, and distinguishes crowns from side rails', () => {
+    const { container, rerender } = render(<ActiveFocusGraph tasks={[focus]} dependencies={[]} focusTaskId={focus.id} />);
+    const node = () => container.querySelector('.active-focus-node')!;
+    expect([...node().querySelectorAll('text')].map((text) => text.textContent)).toEqual(['当前任务', '当前任务简介', '进行中']);
+    expect(node().querySelector('rect[width="156"][height="78"]')).toHaveAttribute('rx', '9');
+    expect(node().querySelector('rect[width="3"][height="62"]')).toHaveAttribute('pointer-events', 'none');
+    expect(node().querySelector('rect[height="3.5"]')).toBeNull();
+
+    rerender(<ActiveFocusGraph tasks={[{ ...focus, nodeKind: 'head', headProgress: null }]} dependencies={[]} focusTaskId={focus.id} />);
+    expect(node().querySelector('rect[height="3.5"]')).toHaveAttribute('fill', '#137A55');
+    expect(node().querySelector('rect[width="3"]')).toBeNull();
+
+    rerender(<ActiveFocusGraph tasks={[{ ...focus, status: 'not_started' }]} dependencies={[]} focusTaskId={focus.id} />);
+    expect(node().querySelector('rect[width="3"]')).toBeNull();
+    expect(node().querySelector('rect[width="156"]')).toHaveAttribute('fill', '#FFFFFF');
   });
 
   it('opens compact and detailed tasks independently', async () => {
@@ -153,6 +178,28 @@ describe('ActiveFocusGraph', () => {
     expect(onCanvasClick).toHaveBeenCalledOnce();
   });
 
+  it.each(['default', 'paused'] as const)('keeps edges, arrows and idle outlines at 3:1 on the %s canvas', (tone) => {
+    const { container } = render(
+      <ActiveFocusGraph
+        tasks={[focus, { ...successor, status: 'not_started' }]}
+        dependencies={dependencies}
+        focusTaskId={focus.id}
+        tone={tone}
+      />
+    );
+    const background = luminance(container.querySelector('svg > rect')!.getAttribute('fill')!);
+    const outline = container.querySelector('.active-compact-node rect')!.getAttribute('stroke')!;
+    expect(outline).toBe('#778C80');
+    const edge = container.querySelector('.active-focus-edges path')!.getAttribute('stroke')!;
+    const arrow = container.querySelector('marker path')!.getAttribute('fill')!;
+    expect(arrow).toBe(edge);
+    for (const color of [edge, arrow, outline]) {
+      const foreground = luminance(color);
+      const ratio = (Math.max(background, foreground) + 0.05) / (Math.min(background, foreground) + 0.05);
+      expect(ratio).toBeGreaterThanOrEqual(3);
+    }
+  });
+
   it('switches canvas and dot tones for paused cards without altering node interactions', async () => {
     const onTaskClick = vi.fn();
     const { container, rerender } = render(
@@ -161,8 +208,8 @@ describe('ActiveFocusGraph', () => {
 
     const defaultGraph = container.querySelector('.active-focus-graph');
     expect(defaultGraph).toHaveClass('tone-default');
-    expect(container.querySelector('svg > rect')).toHaveAttribute('fill', '#f6f8f6');
-    expect(container.querySelector('pattern circle')).toHaveAttribute('fill', '#dbe2dd');
+    expect(container.querySelector('svg > rect')).toHaveAttribute('fill', '#F4F7F5');
+    expect(container.querySelector('pattern circle')).toHaveAttribute('fill', '#CFE0D7');
 
     rerender(
       <ActiveFocusGraph tasks={[predecessor, successor]} dependencies={[]} focusTaskId={successor.id} tone="paused" onTaskClick={onTaskClick} />
@@ -170,8 +217,8 @@ describe('ActiveFocusGraph', () => {
 
     const pausedGraph = container.querySelector('.active-focus-graph');
     expect(pausedGraph).toHaveClass('tone-paused');
-    expect(container.querySelector('svg > rect')).toHaveAttribute('fill', '#ede9e0');
-    expect(container.querySelector('pattern circle')).toHaveAttribute('fill', '#d5cfc2');
+    expect(container.querySelector('svg > rect')).toHaveAttribute('fill', '#F9F5EE');
+    expect(container.querySelector('pattern circle')).toHaveAttribute('fill', '#DDD5C7');
     expect(container.querySelector('.active-focus-node')).toHaveAttribute('aria-label', '后续任务，已暂停');
 
     await userEvent.click(within(container).getByRole('button', { name: '后续任务，已暂停' }));

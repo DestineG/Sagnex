@@ -1,10 +1,11 @@
+import { GRAPH_EDGE_COLOR, GRAPH_CANVAS, GRAPH_DOT, HEAD_CROWN, statusColors } from './graphPalette';
 import type { Comment, Dependency, Task, TaskStatus } from '@sagnex/contracts';
 import { ChevronLeft, ChevronRight, MessageCirclePlus, X } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { formatStatusDate, taskStatusText } from '../api';
+import { taskStatusText } from '../api';
 import { truncateSvgText } from './GraphSvg';
-import { getEditorEdgePath, GRAPH_EDGE_COLOR, GRAPH_EDGE_WIDTH } from './taskNodeGeometry';
+import { getEditorEdgePath, GRAPH_EDGE_WIDTH } from './taskNodeGeometry';
 
 const VIEW_WIDTH = 420;
 const VIEW_HEIGHT = 238;
@@ -24,13 +25,6 @@ const COMMENT_POPUP_HEIGHT = 176;
 const COMMENT_POPUP_GAP = 8;
 const COMMENT_POPUP_INSET = 10;
 
-const statusColors: Record<TaskStatus, { accent: string; border: string; fill: string; text: string; compact: string }> = {
-  not_started: { accent: '#6f7973', border: '#cbd3ce', fill: '#ffffff', text: '#4f5953', compact: '#e5ebe7' },
-  in_progress: { accent: '#16805b', border: '#52a987', fill: '#eff9f4', text: '#126446', compact: '#2f9d73' },
-  paused: { accent: '#b56714', border: '#d9a35d', fill: '#fff8ec', text: '#92500d', compact: '#d79b45' },
-  completed: { accent: '#28748f', border: '#71aebe', fill: '#eef8fa', text: '#1f657b', compact: '#4d93a6' }
-};
-
 interface CompactNode {
   task: Task;
   x: number;
@@ -42,8 +36,8 @@ interface CompactNode {
 type GraphTone = 'default' | 'paused';
 
 const graphToneColors: Record<GraphTone, { canvas: string; dot: string }> = {
-  default: { canvas: '#f6f8f6', dot: '#dbe2dd' },
-  paused: { canvas: '#ede9e0', dot: '#d5cfc2' }
+  default: { canvas: GRAPH_CANVAS, dot: GRAPH_DOT },
+  paused: { canvas: '#F9F5EE', dot: '#DDD5C7' }
 };
 
 export type GraphPreviewComment = Pick<Comment, 'taskId' | 'content' | 'createdAt'> & { id?: string; kind?: Comment['kind'] };
@@ -156,6 +150,7 @@ function ActiveGraphLayer({ className, focus, tasks, dependencies, markerId, lat
   const incomingById = new Map(incoming.map((node) => [node.task.id, node]));
   const outgoingById = new Map(outgoing.map((node) => [node.task.id, node]));
   const palette = statusColors[focus.status];
+  const gradientId = useId().replaceAll(':', '') + '-focus-card';
   const activate = (taskId: string) => onTaskClick?.(taskId);
   const keyActivate = (event: KeyboardEvent<SVGGElement>, taskId: string) => {
     if (event.key !== 'Enter' && event.key !== ' ') return;
@@ -198,7 +193,9 @@ function ActiveGraphLayer({ className, focus, tasks, dependencies, markerId, lat
           onKeyDown={(event) => keyActivate(event, node.task.id)}
         >
           <title>{node.task.title} · {taskStatusText[node.task.status]}</title>
-          <rect x={node.x} y={node.y} width={node.width} height={node.height} rx="4" fill={colors.compact} stroke={colors.accent} strokeWidth="1.4" />
+          <rect x={node.x} y={node.y} width={node.width} height={node.height} rx="5" fill={colors.compact} stroke={colors.stroke} strokeWidth="1.2" />
+          {node.task.nodeKind === 'head' && <line x1={node.x + 3} x2={node.x + node.width - 3} y1={node.y + 1} y2={node.y + 1}
+            stroke={node.task.status === 'not_started' ? HEAD_CROWN : colors.accent} strokeWidth="2" strokeLinecap="round" pointerEvents="none" />}
         </g>;
       })}
     </g>
@@ -210,10 +207,22 @@ function ActiveGraphLayer({ className, focus, tasks, dependencies, markerId, lat
       onClick={(event) => { event.stopPropagation(); activate(focus.id); }}
       onKeyDown={(event) => keyActivate(event, focus.id)}
     >
-      <rect x={FOCUS_X} y={FOCUS_Y} width={FOCUS_WIDTH} height={FOCUS_HEIGHT} rx="7" fill={palette.fill} stroke={palette.border} strokeWidth="2" />
-      <rect x={FOCUS_X} y={FOCUS_Y} width="5" height={FOCUS_HEIGHT} rx="2.5" fill={palette.accent} />
+      <defs>
+        <linearGradient id={gradientId} x2="100%" y2="100%">
+          <stop stopColor={palette.tint} />
+          <stop offset="58%" stopColor="#FFFFFF" />
+        </linearGradient>
+      </defs>
+      <rect x={FOCUS_X} y={FOCUS_Y} width={FOCUS_WIDTH} height={FOCUS_HEIGHT} rx="9"
+        fill={focus.status === 'not_started' ? '#FFFFFF' : 'url(#' + gradientId + ')'} stroke={palette.border} strokeWidth="1" />
+      {focus.nodeKind === 'head' ? (
+        <rect x={FOCUS_X + 5} y={FOCUS_Y + 1} width={FOCUS_WIDTH - 10} height="3.5" rx="1.75"
+          fill={focus.status === 'not_started' ? HEAD_CROWN : palette.accent} pointerEvents="none" />
+      ) : focus.status !== 'not_started' && (
+        <rect x={FOCUS_X + 5} y={FOCUS_Y + 8} width="3" height={FOCUS_HEIGHT - 16} rx="1.5" fill={palette.accent} pointerEvents="none" />
+      )}
       <text x={FOCUS_X + 16} y={FOCUS_Y + 22} fill="#1f2923" fontFamily="Segoe UI, Microsoft YaHei, sans-serif" fontSize="14" fontWeight="600">{truncateSvgText(focus.title, FOCUS_TEXT_WIDTH, 14)}</text>
-      {focus.description && <text x={FOCUS_X + 16} y={FOCUS_Y + 41} fill="#69756e" fontFamily="Segoe UI, Microsoft YaHei, sans-serif" fontSize="10.5">{truncateSvgText(focus.description, FOCUS_TEXT_WIDTH, 10.5)}</text>}
+      {focus.description && <text x={FOCUS_X + 16} y={FOCUS_Y + 41} fill="#536159" fontFamily="Segoe UI, Microsoft YaHei, sans-serif" fontSize="10.5">{truncateSvgText(focus.description, FOCUS_TEXT_WIDTH, 10.5)}</text>}
       <g
         className={latestComments.length ? 'active-comment-marker has-comments' : 'active-comment-marker'}
         role="button"
@@ -243,9 +252,9 @@ function ActiveGraphLayer({ className, focus, tasks, dependencies, markerId, lat
           </g>}
         </g>
       </g>
+      <rect x={FOCUS_X + 10} y={FOCUS_Y + FOCUS_HEIGHT - 25} width="61" height="19" rx="9.5" fill={palette.chip} pointerEvents="none" />
       <FocusStatusGlyph status={focus.status} x={FOCUS_X + 16} y={FOCUS_Y + FOCUS_HEIGHT - 15} />
       <text x={FOCUS_X + 31} y={FOCUS_Y + FOCUS_HEIGHT - 11} fill={palette.text} fontFamily="Segoe UI, Microsoft YaHei, sans-serif" fontSize="11">{taskStatusText[focus.status]}</text>
-      <text x={FOCUS_X + FOCUS_WIDTH - 12} y={FOCUS_Y + FOCUS_HEIGHT - 11} textAnchor="end" fill="#69756e" fontFamily="Segoe UI, Microsoft YaHei, sans-serif" fontSize="9.5">{formatStatusDate(focus.statusChangedAt)}</text>
     </g>
   </g>;
 }

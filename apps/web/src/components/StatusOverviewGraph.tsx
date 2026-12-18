@@ -1,20 +1,14 @@
-import type { Dependency, Task, TaskStatus } from '@sagnex/contracts';
+import { GRAPH_EDGE_COLOR, HEAD_CROWN, statusColors } from './graphPalette';
+import type { Dependency, Task } from '@sagnex/contracts';
 import { useId } from 'react';
 import { taskStatusText } from '../api';
-import { FLOW_NODE_HEIGHT as EDITOR_NODE_HEIGHT, FLOW_NODE_WIDTH as EDITOR_NODE_WIDTH, getEditorEdgePath, GRAPH_EDGE_COLOR } from './taskNodeGeometry';
+import { FLOW_NODE_HEIGHT as EDITOR_NODE_HEIGHT, FLOW_NODE_WIDTH as EDITOR_NODE_WIDTH, getEditorEdgePath } from './taskNodeGeometry';
 
 const NODE_WIDTH = 44;
 const NODE_HEIGHT = 26;
 const PADDING = 38;
 const MIN_WIDTH = 300;
 const MIN_HEIGHT = 104;
-
-const statusColors: Record<TaskStatus, { fill: string; stroke: string }> = {
-  not_started: { fill: '#e5ebe7', stroke: '#98a49d' },
-  in_progress: { fill: '#2f9d73', stroke: '#176b4b' },
-  paused: { fill: '#d79b45', stroke: '#a65d17' },
-  completed: { fill: '#4d93a6', stroke: '#28748f' }
-};
 
 interface StatusOverviewGraphProps {
   tasks: Task[];
@@ -69,7 +63,7 @@ export function StatusOverviewGraph({ tasks, dependencies, onTaskClick }: Status
           const source = taskMap.get(dependency.sourceTaskId);
           const target = taskMap.get(dependency.targetTaskId);
           if (!source || !target) return null;
-          return <path key={dependency.id} d={edgeGeometry(source, target)} markerEnd={`url(#${markerId})`} />;
+          return <path key={dependency.id} d={edgeGeometry(source, target)} stroke={GRAPH_EDGE_COLOR} strokeWidth="1.4" markerEnd={`url(#${markerId})`} />;
         })}
       </g>
       <g className="status-overview-nodes">
@@ -96,10 +90,17 @@ export function StatusOverviewGraph({ tasks, dependencies, onTaskClick }: Status
               y={center.y - NODE_HEIGHT / 2}
               width={NODE_WIDTH}
               height={NODE_HEIGHT}
-              rx="5"
-              fill={palette.fill}
+              rx="6"
+              strokeWidth="1.5"
+              fill={palette.compact}
               stroke={palette.stroke}
             />
+            {task.nodeKind === 'head' && (
+              <line x1={center.x - NODE_WIDTH / 2 + 4} x2={center.x + NODE_WIDTH / 2 - 4}
+                y1={center.y - NODE_HEIGHT / 2 + 1} y2={center.y - NODE_HEIGHT / 2 + 1}
+                stroke={task.status === 'not_started' ? HEAD_CROWN : palette.accent}
+                strokeWidth="2.5" strokeLinecap="round" pointerEvents="none" />
+            )}
           </g>;
         })}
       </g>

@@ -32,10 +32,15 @@ const dependency: Dependency = {
 
 describe('StatusOverviewGraph', () => {
   it('renders only status blocks and complete dependency geometry', () => {
-    const { container } = render(<StatusOverviewGraph tasks={[first, second, third, fourth]} dependencies={[dependency]} />);
+    const { container } = render(<StatusOverviewGraph tasks={[first, second, third, { ...fourth, nodeKind: 'head' }]} dependencies={[dependency]} />);
     expect(container.querySelectorAll('.status-overview-node')).toHaveLength(4);
-    expect(new Set([...container.querySelectorAll('.status-overview-node rect')].map((node) => node.getAttribute('fill'))).size).toBe(4);
-    expect(container.querySelector('.status-overview-edges path')).toBeInTheDocument();
+    const blocks = container.querySelectorAll('.status-overview-node > rect[width="44"][height="26"]');
+    expect([...blocks].map((node) => node.getAttribute('fill'))).toEqual(['#E3F5EC', '#FEF1DC', '#E3F3F7', '#FFFFFF']);
+    expect(container.querySelectorAll('.status-overview-node > line')).toHaveLength(1);
+    expect(container.querySelector('.status-not_started > line')).toHaveAttribute('stroke', '#5B7387');
+    expect(container.querySelector('.status-not_started > line')).toHaveAttribute('pointer-events', 'none');
+    expect(container.querySelector('.status-overview-edges path')).toHaveAttribute('stroke', '#7D9186');
+    expect(container.querySelector('marker path')).toHaveAttribute('fill', '#7D9186');
     expect(container.querySelector('.status-overview-edges path')).toHaveAttribute('marker-end');
     expect(container.querySelector('text')).not.toBeInTheDocument();
     expect(screen.queryByText('不应显示')).not.toBeInTheDocument();

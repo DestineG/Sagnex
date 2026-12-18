@@ -1,17 +1,11 @@
+import { GRAPH_EDGE_COLOR, GRAPH_CANVAS, GRAPH_DOT, HEAD_CROWN, statusColors } from './graphPalette';
 import type { Dependency, Task, TaskStatus } from '@sagnex/contracts';
 import { useId } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { taskStatusText } from '../api';
-import { FLOW_NODE_HEIGHT as NODE_HEIGHT, FLOW_NODE_WIDTH as NODE_WIDTH, getEditorEdgePath, GRAPH_EDGE_COLOR, GRAPH_EDGE_WIDTH } from './taskNodeGeometry';
+import { FLOW_NODE_HEIGHT as NODE_HEIGHT, FLOW_NODE_WIDTH as NODE_WIDTH, getEditorEdgePath, GRAPH_EDGE_WIDTH } from './taskNodeGeometry';
 
 const PADDING = 44;
-
-const statusColors: Record<TaskStatus, { accent: string; border: string; fill: string; text: string }> = {
-  not_started: { accent: '#6f7973', border: '#cbd3ce', fill: '#ffffff', text: '#4f5953' },
-  in_progress: { accent: '#16805b', border: '#52a987', fill: '#eff9f4', text: '#126446' },
-  paused: { accent: '#b56714', border: '#d9a35d', fill: '#fff8ec', text: '#92500d' },
-  completed: { accent: '#28748f', border: '#71aebe', fill: '#eef8fa', text: '#1f657b' }
-};
 
 interface GraphSvgProps {
   tasks: Task[];
@@ -74,7 +68,8 @@ export function truncateSvgText(value: string, maxWidth: number, fontSize: numbe
 }
 
 export function GraphSvg({ tasks, dependencies, className, width, height, interactive = false, showGrid = true, onTaskClick }: GraphSvgProps) {
-  const markerId = `${useId().replaceAll(':', '')}-graph-arrow`;
+  const prefix = useId().replaceAll(':', '') + '-graph-';
+  const markerId = prefix + 'arrow';
   const liveTasks = tasks.filter((task) => task.archivedAt == null);
   const liveDependencies = dependencies.filter((edge) => edge.retiredAt == null);
   if (liveTasks.length === 0) return null;
@@ -91,14 +86,20 @@ export function GraphSvg({ tasks, dependencies, className, width, height, intera
     aria-label="任务关系图"
   >
     <defs>
-      <pattern id="sagnex-grid" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="#dbe2dd" /></pattern>
+      {Object.entries(statusColors).map(([status, colors]) => (
+        <linearGradient key={status} id={prefix + status} x2="100%" y2="100%">
+          <stop stopColor={colors.tint} />
+          <stop offset="58%" stopColor="#FFFFFF" />
+        </linearGradient>
+      ))}
+      <pattern id={prefix + 'grid'} width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill={GRAPH_DOT} /></pattern>
       <marker id={markerId} markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M 0 0 L 9 4.5 L 0 9 Z" fill={GRAPH_EDGE_COLOR} /></marker>
-      {liveTasks.map((task) => <clipPath id={`task-text-${task.id}`} key={task.id}>
+      {liveTasks.map((task) => <clipPath id={`${prefix}task-text-${task.id}`} key={task.id}>
         <rect x={task.positionX + 18} y={task.positionY + 9} width={NODE_WIDTH - 34} height="49" />
       </clipPath>)}
     </defs>
-    <rect x={bounds.minX} y={bounds.minY} width={bounds.width} height={bounds.height} fill="#f6f8f6" />
-    {showGrid && <rect x={bounds.minX} y={bounds.minY} width={bounds.width} height={bounds.height} fill="url(#sagnex-grid)" />}
+    <rect x={bounds.minX} y={bounds.minY} width={bounds.width} height={bounds.height} fill={GRAPH_CANVAS} />
+    {showGrid && <rect x={bounds.minX} y={bounds.minY} width={bounds.width} height={bounds.height} fill={'url(#' + prefix + 'grid)'} />}
     <g className="graph-edges">
       {liveDependencies.map((dependency) => {
         const source = taskMap.get(dependency.sourceTaskId);
@@ -113,10 +114,17 @@ export function GraphSvg({ tasks, dependencies, className, width, height, intera
         const first=truncateSvgText(task.title,NODE_WIDTH-36,15);
         const split=first===task.title?task.title.length:first.slice(0,-1).length;
         const node = <g>
-          <rect x={task.positionX} y={task.positionY} width={NODE_WIDTH} height={NODE_HEIGHT} rx="7" fill={palette.fill} stroke={palette.border} strokeWidth="2" />
-          <rect x={task.positionX} y={task.positionY} width="5" height={NODE_HEIGHT} rx="2.5" fill={palette.accent} />
-          <text clipPath={`url(#task-text-${task.id})`} x={task.positionX + 18} y={task.positionY + 21} fill="#1f2923" fontFamily="Segoe UI, Microsoft YaHei, sans-serif" fontSize="15" fontWeight="600">{task.title.slice(0,split)}<tspan x={task.positionX+18} dy={17}>{truncateSvgText(task.title.slice(split),NODE_WIDTH-36,15)}</tspan></text>
-          {task.description && <text clipPath={`url(#task-text-${task.id})`} x={task.positionX + 18} y={task.positionY + 54} fill="#69756e" fontFamily="Segoe UI, Microsoft YaHei, sans-serif" fontSize="11">{truncateSvgText(task.description, NODE_WIDTH - 36, 11)}</text>}
+          <rect x={task.positionX} y={task.positionY} width={NODE_WIDTH} height={NODE_HEIGHT} rx="9"
+            fill={task.status === 'not_started' ? '#FFFFFF' : 'url(#' + prefix + task.status + ')'} stroke={palette.border} strokeWidth="1" />
+          {task.nodeKind === 'head' ? (
+            <rect x={task.positionX + 5} y={task.positionY + 1} width={NODE_WIDTH - 10} height="3.5" rx="1.75"
+              fill={task.status === 'not_started' ? HEAD_CROWN : palette.accent} pointerEvents="none" />
+          ) : task.status !== 'not_started' && (
+            <rect x={task.positionX + 5} y={task.positionY + 8} width="3" height={NODE_HEIGHT - 16} rx="1.5" fill={palette.accent} pointerEvents="none" />
+          )}
+          <text clipPath={`url(#${prefix}task-text-${task.id})`} x={task.positionX + 18} y={task.positionY + 21} fill="#1f2923" fontFamily="Segoe UI, Microsoft YaHei, sans-serif" fontSize="15" fontWeight="600">{task.title.slice(0,split)}<tspan x={task.positionX+18} dy={17}>{truncateSvgText(task.title.slice(split),NODE_WIDTH-36,15)}</tspan></text>
+          {task.description && <text clipPath={`url(#${prefix}task-text-${task.id})`} x={task.positionX + 18} y={task.positionY + 54} fill="#536159" fontFamily="Segoe UI, Microsoft YaHei, sans-serif" fontSize="11">{truncateSvgText(task.description, NODE_WIDTH - 36, 11)}</text>}
+          <rect x={task.positionX + 12} y={task.positionY + NODE_HEIGHT - 31} width="69" height="22" rx="11" fill={palette.chip} pointerEvents="none" />
           <StatusGlyph status={task.status} x={task.positionX + 19} y={task.positionY + NODE_HEIGHT - 20} />
           <text x={task.positionX + 37} y={task.positionY + NODE_HEIGHT - 15} fill={palette.text} fontFamily="Segoe UI, Microsoft YaHei, sans-serif" fontSize="12">{taskStatusText[task.status]}</text>
         </g>;

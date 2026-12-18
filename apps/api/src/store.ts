@@ -1,3 +1,7 @@
+import {
+  computeAutoLayout,
+  placeNodesWithoutOverlap,
+} from "@sagnex/core/layout";
 import * as C from "@sagnex/contracts";
 import {
   calculateEventExecution,
@@ -115,28 +119,33 @@ export class SagnexStore {
       .prepare("UPDATE events SET revision=revision+1,updated_at=? WHERE id=?")
       .run(now(), id);
   }
+  private withLayoutContext<T>(action: () => T): T {
+    const outer = this.dirtyLayoutEventIds;
+    const reads = this.readbacks;
+    this.dirtyLayoutEventIds = new Map();
+    this.readbacks = [];
+    try {
+      return action();
+    } finally {
+      this.dirtyLayoutEventIds = outer;
+      this.readbacks = reads;
+    }
+  }
+  private requestHash(request: unknown) {
+    return createHash("sha256")
+      .update(JSON.stringify(canonical(request)))
+      .digest("hex");
+  }
   write<T>(key: string | undefined, request: unknown, action: () => T): T {
     return this.context.raw.transaction(() => {
-      const hash = createHash("sha256")
-        .update(JSON.stringify(canonical(request)))
-        .digest("hex");
-      if (key !== undefined) {
-        if (!key.trim()) throw new StoreError(400, "Empty idempotency key");
-        const receipt = this.all("operation_receipts", "operation_key=?", [
-          key,
-        ])[0];
-        if (receipt) {
-          if (receipt.requestHash !== hash)
-            throw new StoreError(
-              409,
-              "Idempotency key conflict",
-              undefined,
-              "IDEMPOTENCY_CONFLICT",
-            );
-          return JSON.parse(receipt.responseJson) as T;
-        }
-      }
-      const result = action();
+      const cached = this.replay<T>(key, request);
+      if (cached.found) return cached.value;
+      const hash = key ? this.requestHash(request) : "";
+      const result = this.withLayoutContext(() => {
+        const value = action();
+        this.flushLayouts();
+        return value;
+      });
       if (key)
         this.insert("operation_receipts", {
           operationKey: key,
@@ -155,9 +164,30 @@ export class SagnexStore {
     if (!key.trim()) throw new StoreError(400, "Empty idempotency key");
     const receipt = this.all("operation_receipts", "operation_key=?", [key])[0];
     if (!receipt) return { found: false };
-    const hash = createHash("sha256")
-      .update(JSON.stringify(canonical(request)))
-      .digest("hex");
+    const hash = this.requestHash(request);
+    const value = JSON.parse(receipt.responseJson);
+    const descriptor = request as { method?: string; url?: string } | null;
+    if (
+      (hash === receipt.requestHash ||
+        typeof value?.body?.skipped === "boolean") &&
+      descriptor?.method === "POST" &&
+      /^\/api\/events\/[^/]+\/layout\/actions(?:\?|$)/.test(
+        descriptor.url ?? "",
+      )
+    ) {
+      const parsed = C.layoutActionResultSchema.safeParse(value?.body);
+      if (
+        value?.status !== 200 ||
+        !parsed.success ||
+        parsed.data.epoch !== this.epoch()
+      )
+        throw new StoreError(
+          409,
+          "布局回执已失效，请刷新后重试",
+          undefined,
+          "REVISION_CONFLICT",
+        );
+    }
     if (hash !== receipt.requestHash)
       throw new StoreError(
         409,
@@ -165,22 +195,14 @@ export class SagnexStore {
         undefined,
         "IDEMPOTENCY_CONFLICT",
       );
-    return { found: true, value: JSON.parse(receipt.responseJson) as T };
+    return { found: true, value: value as T };
   }
   rawTasks(eventId?: string): C.Task[] {
-    return this.all<C.TaskRecord>(
-      "tasks",
+    return this.all<C.Task>(
+      "(SELECT t.*,l.x AS position_x,l.y AS position_y FROM tasks t JOIN task_layouts l ON t.id=l.task_id)",
       eventId ? "event_id=?" : "1",
       eventId ? [eventId] : [],
-    ).map((t) => {
-      const l = this.all("task_layouts", "task_id=?", [t.id])[0];
-      return {
-        ...t,
-        nodeKind: t.nodeKind ?? "task",
-        positionX: l.x,
-        positionY: l.y,
-      };
-    });
+    );
   }
   tasks(eventId?: string): C.Task[] {
     const raw = this.rawTasks(eventId);
@@ -221,6 +243,7 @@ export class SagnexStore {
       );
     return {
       ...e,
+      epoch: this.epoch(),
       ...calculateEventExecution(e.kind, tasks),
       labels: this.listLabels().filter(
         (l) =>
@@ -381,7 +404,16 @@ export class SagnexStore {
   setArchived(id: string, archived: boolean, input: C.UpdateEventInput = {}) {
     return this.updateEvent(id, { ...input, archived });
   }
-  createTask(eventId: string, input: C.CreateTaskInput) {
+  createTask(eventId: string, input: C.CreateTaskInput): C.Task {
+    if (!this.dirtyLayoutEventIds)
+      return this.write(undefined, {}, () => this.createTask(eventId, input));
+    return this.returningTask(this.insertTask(eventId, input));
+  }
+  private insertTask(
+    eventId: string,
+    input: C.CreateTaskInput,
+    preservePosition = false,
+  ) {
     const p = C.createTaskInputSchema.parse(input),
       e = this.require<C.EventRecord>("events", eventId);
     this.cas(e, p.expectedRevision);
@@ -402,17 +434,31 @@ export class SagnexStore {
       statusChangedAt: at,
       revision: 1,
     });
-    this.insert("task_layouts", { taskId: id, x: p.positionX, y: p.positionY });
+    this.insert("task_layouts", {
+      taskId: id,
+      x: p.positionX ?? 0,
+      y: p.positionY ?? 0,
+    });
+    this.dirty(
+      eventId,
+      preservePosition ? undefined : id,
+      p.positionX !== undefined,
+    );
     this.touch(eventId);
-    return this.task(id);
+    return id;
   }
-  updateTask(id: string, input: C.UpdateTaskInput) {
+  updateTask(id: string, input: C.UpdateTaskInput): C.Task {
+    if (!this.dirtyLayoutEventIds)
+      return this.write(undefined, {}, () => this.updateTask(id, input));
     const p = C.updateTaskInputSchema.parse(input),
       t = this.task(id);
     this.assertTaskWritable(t);
     this.cas(t, p.expectedRevision);
     if (p.expectedEventRevision !== undefined) {
-      this.cas(this.require<C.EventRecord>("events", t.eventId), p.expectedEventRevision);
+      this.cas(
+        this.require<C.EventRecord>("events", t.eventId),
+        p.expectedEventRevision,
+      );
     }
     const { expectedRevision: _, expectedEventRevision: _e, ...values } = p;
     void _;
@@ -423,12 +469,16 @@ export class SagnexStore {
       updatedAt: now(),
     });
     this.touch(t.eventId);
-    return this.task(id);
+    if (p.nodeKind !== undefined && p.nodeKind !== t.nodeKind)
+      this.dirty(t.eventId);
+    return this.returningTask(id);
   }
-  archiveTask(id: string, input: C.ArchiveTaskInput) {
+  archiveTask(id: string, input: C.ArchiveTaskInput): C.Task {
+    if (!this.dirtyLayoutEventIds)
+      return this.write(undefined, {}, () => this.archiveTask(id, input));
     const p = C.archiveTaskInputSchema.parse(input),
       t = this.task(id);
-    if (p.archived) this.assertEventWritable(t.eventId);
+    this.assertEventWritable(t.eventId);
     this.cas(t, p.expectedRevision);
     if (p.archived) {
       for (const d of this.all<C.Dependency>(
@@ -445,7 +495,9 @@ export class SagnexStore {
       updatedAt: now(),
     });
     this.touch(t.eventId);
-    return this.task(id);
+    if (Boolean(t.archivedAt) !== p.archived)
+      this.dirty(t.eventId, p.archived ? undefined : id, true);
+    return this.returningTask(id);
   }
   transitionTask(id: string, input: C.TransitionTaskInput) {
     const p = C.transitionTaskInputSchema.parse(input),
@@ -488,7 +540,11 @@ export class SagnexStore {
       // Also auto-remove focus from any focused head node that just became completed!
       const updatedEventTasks = this.tasks(t.eventId);
       for (const h of updatedEventTasks) {
-        if (isHeadNode(h) && h.headProgress?.isDerived && h.status === "completed") {
+        if (
+          isHeadNode(h) &&
+          h.headProgress?.isDerived &&
+          h.status === "completed"
+        ) {
           this.context.raw
             .prepare("DELETE FROM focus_items WHERE task_id=?")
             .run(h.id);
@@ -509,22 +565,218 @@ export class SagnexStore {
       suggestedNextTasks: effectiveSuccs,
     };
   }
+  private epoch() {
+    return this.all<{ epoch: string }>("layout_instance")[0]!.epoch;
+  }
+  private dirtyLayoutEventIds?: Map<
+    string,
+    { incoming: Map<string, boolean>; planned?: C.TaskLayout[] }
+  >;
+  private readbacks: C.Task[] = [];
+  private dirty(
+    eventId: string,
+    incoming?: string,
+    usePosition = false,
+    planned?: C.TaskLayout[],
+  ) {
+    const pending = this.dirtyLayoutEventIds!;
+    const item = pending.get(eventId) ?? {
+      incoming: new Map<string, boolean>(),
+    };
+    if (incoming) item.incoming.set(incoming, usePosition);
+    item.planned = planned;
+    pending.set(eventId, item);
+  }
+  private returningTask(id: string) {
+    const task = this.task(id);
+    this.readbacks.push(task);
+    return task;
+  }
+  private positions(tasks: readonly C.Task[]) {
+    return tasks
+      .filter((t) => !t.archivedAt)
+      .map((t) => ({ taskId: t.id, x: t.positionX, y: t.positionY }));
+  }
+  private persistLayout(
+    id: string,
+    mode: C.LayoutMode,
+    positions: C.TaskLayout[],
+  ) {
+    const stmt = this.context.raw.prepare(
+      "UPDATE task_layouts SET x=?,y=? WHERE task_id=?",
+    );
+    for (const p of positions) {
+      if (
+        !Number.isFinite(p.x) ||
+        !Number.isFinite(p.y) ||
+        Math.abs(p.x) > 1e7 ||
+        Math.abs(p.y) > 1e7
+      )
+        throw new StoreError(400, "Layout outside canvas");
+      if (stmt.run(p.x, p.y, p.taskId).changes !== 1)
+        throw new StoreError(400, "Missing task layout");
+    }
+    this.context.raw
+      .prepare(
+        "UPDATE events SET layout_mode=?,layout_revision=layout_revision+1 WHERE id=?",
+      )
+      .run(mode, id);
+  }
+  private flushLayouts() {
+    if (!this.dirtyLayoutEventIds?.size) return;
+    const dependencies = this.all<C.Dependency>(
+      "dependencies",
+      "retired_at IS NULL",
+    );
+    for (const [id, { incoming, planned }] of this.dirtyLayoutEventIds) {
+      const mode = this.require<C.EventRecord>("events", id).layoutMode!;
+      const tasks = this.rawTasks(id).filter((t) => !t.archivedAt);
+      let positions: C.TaskLayout[] = [];
+      if (planned) positions = planned;
+      else if (mode === "auto")
+        positions = computeAutoLayout(tasks, dependencies);
+      else {
+        const existing = this.positions(
+          tasks.filter((t) => !incoming.has(t.id)),
+        );
+        for (const [taskId, usePosition] of incoming) {
+          const task = tasks.find((t) => t.id === taskId);
+          if (!task) continue;
+          const added = placeNodesWithoutOverlap(
+            existing,
+            [usePosition ? task : { id: taskId }],
+            dependencies,
+          );
+          positions.push(...added);
+          existing.push(...added);
+        }
+      }
+      this.persistLayout(id, mode, positions);
+    }
+    this.dirtyLayoutEventIds.clear();
+    const read = this.context.raw.prepare(
+      "SELECT x AS positionX,y AS positionY FROM task_layouts WHERE task_id=?",
+    );
+    for (const t of this.readbacks) Object.assign(t, read.get(t.id));
+    this.readbacks = [];
+  }
+  layoutAction(
+    eventId: string,
+    input: C.LayoutActionInput,
+  ): C.LayoutActionResult {
+    if (!this.dirtyLayoutEventIds)
+      return this.write(undefined, {}, () => this.layoutAction(eventId, input));
+    const p = C.layoutActionInputSchema.parse(input);
+    this.assertEventWritable(eventId);
+    const event = this.require<C.EventRecord>("events", eventId),
+      epoch = this.epoch();
+    if (p.epoch !== epoch || p.expectedLayoutRevision !== event.layoutRevision)
+      throw new StoreError(
+        409,
+        "Layout revision conflict",
+        { actualRevision: event.layoutRevision },
+        "REVISION_CONFLICT",
+      );
+    const tasks = this.rawTasks(eventId).filter((t) => !t.archivedAt),
+      ids = new Set(tasks.map((t) => t.id));
+    if (
+      p.positions?.some((n) => !ids.has(n.taskId)) ||
+      (p.intent === "restore" && p.positions?.length !== ids.size)
+    )
+      throw new StoreError(400, "Invalid active layout task set");
+    const skipped =
+      p.intent === "reflow" && event.layoutMode === "manual" && !p.force;
+    if (!skipped) {
+      const auto = p.intent === "reflow";
+      this.persistLayout(
+        eventId,
+        auto ? "auto" : "manual",
+        auto
+          ? computeAutoLayout(
+              tasks,
+              this.all<C.Dependency>("dependencies", "retired_at IS NULL"),
+            )
+          : p.positions!,
+      );
+    }
+    const result = this.require<C.EventRecord>("events", eventId);
+    return {
+      layoutMode: result.layoutMode!,
+      layoutRevision: result.layoutRevision!,
+      epoch,
+      positions: this.positions(this.rawTasks(eventId)),
+      skipped,
+    };
+  }
   updateLayout(eventId: string, input: C.UpdateLayoutInput) {
     this.assertEventWritable(eventId);
-    for (const l of C.updateLayoutInputSchema.parse(input).positions) {
-      if (this.task(l.taskId).eventId !== eventId)
-        throw new StoreError(400, "Task outside event");
-      this.context.raw
-        .prepare("UPDATE task_layouts SET x=?,y=? WHERE task_id=?")
-        .run(l.x, l.y, l.taskId);
-    }
+    const p = C.updateLayoutInputSchema.parse(input);
+    const byId = new Map(
+      this.positions(this.rawTasks(eventId)).map((t) => [t.taskId, t]),
+    );
+    if (
+      p.positions.every(
+        (n) => byId.get(n.taskId)?.x === n.x && byId.get(n.taskId)?.y === n.y,
+      )
+    )
+      return;
+    if (p.expectedLayoutRevision === undefined || !p.expectedEpoch)
+      throw new StoreError(
+        428,
+        "请升级客户端并提供布局版本和世代",
+        undefined,
+        "PRECONDITION_REQUIRED",
+      );
+    this.layoutAction(eventId, {
+      intent: "drag",
+      positions: p.positions,
+      expectedLayoutRevision: p.expectedLayoutRevision,
+      epoch: p.expectedEpoch,
+    });
   }
-  createDependency(eventId: string, input: C.CreateDependencyInput) {
+  /** New events have no existing edges. Validate the complete batch before inserting any edge. */
+  private insertInitialDependencies(
+    eventId: string,
+    taskIds: string[],
+    links: Pick<C.Dependency, "sourceTaskId" | "targetTaskId">[],
+  ) {
+    if (!links.length) return;
+    const ids = new Set(taskIds);
+    if (links.some((d) => !ids.has(d.sourceTaskId) || !ids.has(d.targetTaskId)))
+      throw new StoreError(400, "Invalid dependency endpoints");
+    const edges = links.map((link) => ({
+      ...link,
+      id: randomUUID(),
+      createdAt: now(),
+      retiredAt: null,
+      retirementReason: null,
+    }));
+    if (detectCycle(taskIds, edges))
+      throw new StoreError(
+        409,
+        "Dependency cycle",
+        undefined,
+        "CYCLE_DETECTED",
+      );
+    for (const edge of edges) this.insert("dependencies", edge);
+    this.context.raw
+      .prepare("UPDATE events SET revision=revision+?,updated_at=? WHERE id=?")
+      .run(edges.length, now(), eventId);
+    this.dirty(eventId);
+  }
+  createDependency(
+    eventId: string,
+    input: C.CreateDependencyInput,
+  ): C.Dependency {
+    if (!this.dirtyLayoutEventIds)
+      return this.write(undefined, {}, () =>
+        this.createDependency(eventId, input),
+      );
     const p = C.createDependencyInputSchema.parse(input);
     this.assertEventWritable(eventId);
     this.cas(this.require("events", eventId), p.expectedRevision);
-    const a = this.task(p.sourceTaskId),
-      b = this.task(p.targetTaskId);
+    const a = this.require<C.TaskRecord>("tasks", p.sourceTaskId),
+      b = this.require<C.TaskRecord>("tasks", p.targetTaskId);
     if (
       a.eventId !== eventId ||
       b.eventId !== eventId ||
@@ -542,8 +794,17 @@ export class SagnexStore {
     };
     if (
       detectCycle(
-        this.tasks(eventId).map((t) => t.id),
-        [...this.all<C.Dependency>("dependencies"), d],
+        this.all<C.TaskRecord>("tasks", "event_id=?", [eventId]).map(
+          (t) => t.id,
+        ),
+        [
+          ...this.all<C.Dependency>(
+            "dependencies",
+            "retired_at IS NULL AND source_task_id IN (SELECT id FROM tasks WHERE event_id=?)",
+            [eventId],
+          ),
+          d,
+        ],
       )
     )
       throw new StoreError(
@@ -553,10 +814,13 @@ export class SagnexStore {
         "CYCLE_DETECTED",
       );
     this.insert("dependencies", d);
+    this.dirty(eventId);
     this.touch(eventId);
     return d;
   }
-  retireDependency(id: string, input: C.RetireDependencyInput) {
+  retireDependency(id: string, input: C.RetireDependencyInput): C.Dependency {
+    if (!this.dirtyLayoutEventIds)
+      return this.write(undefined, {}, () => this.retireDependency(id, input));
     const p = C.retireDependencyInputSchema.parse(input),
       d = this.require<C.Dependency>("dependencies", id),
       t = this.task(d.sourceTaskId);
@@ -569,10 +833,18 @@ export class SagnexStore {
         retirementReason: p.retirementReason,
       });
       this.touch(t.eventId);
+      this.dirty(t.eventId);
     }
     return this.require<C.Dependency>("dependencies", id);
   }
-  createSuccessorTask(id: string, input: C.CreateTaskInput) {
+  createSuccessorTask(
+    id: string,
+    input: C.CreateTaskInput,
+  ): { task: C.Task; dependency: C.Dependency } {
+    if (!this.dirtyLayoutEventIds)
+      return this.write(undefined, {}, () =>
+        this.createSuccessorTask(id, input),
+      );
     const source = this.task(id),
       task = this.createTask(source.eventId, input);
     return {
@@ -644,9 +916,11 @@ export class SagnexStore {
         .filter((t) => !isHeadNode(t))
         .map((t) => ({
           taskId: t.id,
-          prerequisites: resolveEffectivePrerequisites(t.id, tasks, deps).filter(
-            (p) => p.status !== "completed",
-          ),
+          prerequisites: resolveEffectivePrerequisites(
+            t.id,
+            tasks,
+            deps,
+          ).filter((p) => p.status !== "completed"),
         }))
         .filter((b) => b.prerequisites.length),
     });
@@ -822,8 +1096,8 @@ export class SagnexStore {
   }
   movePreview(input: C.MoveTasksPreviewInput) {
     const p = C.moveTasksPreviewInputSchema.parse(input),
-      tasks = this.tasks();
-    return planTaskMove(p, {
+      tasks = [...this.tasks(p.sourceEventId), ...this.tasks(p.targetEventId)];
+    const plan = planTaskMove(p, {
       source: this.require("events", p.sourceEventId),
       target: this.require("events", p.targetEventId),
       tasks,
@@ -837,8 +1111,68 @@ export class SagnexStore {
         height: 90,
       })),
     });
+    const source = this.require<C.EventRecord>("events", p.sourceEventId),
+      target = this.require<C.EventRecord>("events", p.targetEventId);
+    const moving = new Set(p.taskIds);
+    const dependencies = this.all<C.Dependency>(
+      "dependencies",
+      "retired_at IS NULL",
+    );
+    const left = tasks.filter(
+      (t) => t.eventId === source.id && !moving.has(t.id),
+    );
+    const existing = tasks.filter((t) => t.eventId === target.id);
+    const sourcePositions =
+      source.layoutMode === "auto" ? computeAutoLayout(left, dependencies) : [];
+    const targetPositions =
+      target.layoutMode === "auto"
+        ? computeAutoLayout([...existing, ...plan.tasks], dependencies)
+        : placeNodesWithoutOverlap(
+            this.positions(existing),
+            plan.tasks,
+            plan.retainedDependencies,
+          );
+    const layouts = targetPositions.filter((l) => moving.has(l.taskId));
+    const planHash = createHash("sha256")
+      .update(
+        JSON.stringify([
+          12,
+          this.epoch(),
+          plan.planHash,
+          source.layoutMode,
+          source.layoutRevision,
+          target.layoutMode,
+          target.layoutRevision,
+          sourcePositions,
+          targetPositions,
+        ]),
+      )
+      .digest("hex");
+    const first = plan.tasks[0]!;
+    const point = layouts.find((l) => l.taskId === first.id)!;
+    const offset = {
+      x: point.x - first.positionX,
+      y: point.y - first.positionY,
+    };
+    return {
+      ...plan,
+      offset,
+      layouts,
+      sourcePositions,
+      targetPositions,
+      sourceLayoutRevision: source.layoutRevision,
+      targetLayoutRevision: target.layoutRevision,
+      planHash,
+    };
   }
-  moveApply(input: C.MoveTasksApplyInput, operationKey: string | null = null) {
+  moveApply(
+    input: C.MoveTasksApplyInput,
+    operationKey: string | null = null,
+  ): C.MoveTasksApplyResult {
+    if (!this.dirtyLayoutEventIds)
+      return this.write(undefined, {}, () =>
+        this.moveApply(input, operationKey),
+      );
     const p = C.moveTasksApplyInputSchema.parse(input),
       plan = this.movePreview(p);
     this.cas({ revision: plan.sourceRevision }, p.expectedSourceRevision);
@@ -889,35 +1223,50 @@ export class SagnexStore {
     });
     for (const d of plan.retainedDependencies)
       this.update("dependencies", d.id, { retiredAt: null });
-    for (const l of plan.layouts)
-      this.context.raw
-        .prepare("UPDATE task_layouts SET x=?,y=? WHERE task_id=?")
-        .run(l.x, l.y, l.taskId);
+    this.dirty(p.sourceEventId, undefined, false, plan.sourcePositions);
+    this.dirty(p.targetEventId, undefined, false, plan.targetPositions);
+    this.flushLayouts();
     this.touch(p.sourceEventId);
     this.touch(p.targetEventId);
     return {
-      tasks: plan.tasks.map((t) => this.task(t.id)),
+      tasks: this.tasks(p.targetEventId)
+        .filter((t) => p.taskIds.includes(t.id))
+        .sort((a, b) => (a.id < b.id ? -1 : 1)),
       moves,
       retiredDependencies: boundary.map((id) =>
         this.require<C.Dependency>("dependencies", id),
       ),
-      sourceRevision: plan.sourceRevision + 1,
-      targetRevision: plan.targetRevision + 1,
+      sourceRevision: this.require("events", p.sourceEventId).revision,
+      targetRevision: this.require("events", p.targetEventId).revision,
+      sourceLayoutRevision: this.require("events", p.sourceEventId)
+        .layoutRevision,
+      targetLayoutRevision: this.require("events", p.targetEventId)
+        .layoutRevision,
       operationKey,
     };
   }
-  planEvent(input: C.PlanEventInput, operationKey: string | null = null) {
+  planEvent(
+    input: C.PlanEventInput,
+    operationKey: string | null = null,
+  ): C.PlanEventResult {
+    if (!this.dirtyLayoutEventIds)
+      return this.write(undefined, {}, () =>
+        this.planEvent(input, operationKey),
+      );
     const p = C.planEventInputSchema.parse(input);
     const build = () => {
       const event = this.createEvent(p),
-        taskIdsByKey: Record<string, string> = {};
+        taskIdsByKey: Record<string, string> = Object.create(null);
       for (const t of p.tasks)
-        taskIdsByKey[t.key] = this.createTask(event.id, t).id;
-      for (const e of p.edges)
-        this.createDependency(event.id, {
+        taskIdsByKey[t.key] = this.insertTask(event.id, t);
+      this.insertInitialDependencies(
+        event.id,
+        Object.values(taskIdsByKey),
+        p.edges.map((e) => ({
           sourceTaskId: taskIdsByKey[e.sourceKey]!,
           targetTaskId: taskIdsByKey[e.targetKey]!,
-        });
+        })),
+      );
       for (const r of p.relations)
         this.setRelation({ ...r, sourceEventId: event.id });
       if (p.focus?.type === "event")
@@ -927,6 +1276,7 @@ export class SagnexStore {
           this.setFocus({
             target: { type: "task", taskId: taskIdsByKey[key]! },
           });
+      this.flushLayouts();
       return {
         dryRun: p.dryRun,
         graph: this.getEvent(event.id),
@@ -939,7 +1289,7 @@ export class SagnexStore {
     const rollback = {};
     try {
       this.context.raw.transaction(() => {
-        result = build();
+        result = this.withLayoutContext(build);
         throw rollback;
       })();
     } catch (e) {
@@ -947,7 +1297,9 @@ export class SagnexStore {
     }
     return result!;
   }
-  copyEvent(id: string, input: C.CopyEventInput) {
+  copyEvent(id: string, input: C.CopyEventInput): C.EventGraph {
+    if (!this.dirtyLayoutEventIds)
+      return this.write(undefined, {}, () => this.copyEvent(id, input));
     const p = C.copyEventInputSchema.parse(input),
       source = this.getEvent(id),
       event = this.createEvent({
@@ -955,12 +1307,13 @@ export class SagnexStore {
         title: p.title,
         labelIds: source.labels.map((l) => l.id),
       });
+    this.update("events", event.id, { layoutMode: source.layoutMode });
     const ids = new Map<string, string>();
     for (const t of source.tasks.filter((t) => !t.archivedAt)) {
-      const copy = this.createTask(event.id, t);
-      ids.set(t.id, copy.id);
+      const copyId = this.insertTask(event.id, t, true);
+      ids.set(t.id, copyId);
       if (p.mode === "deep") {
-        this.update("tasks", copy.id, {
+        this.update("tasks", copyId, {
           status: t.storedStatus ?? t.status,
           statusChangedAt: t.statusChangedAt,
         });
@@ -968,25 +1321,35 @@ export class SagnexStore {
           this.insert("comments", {
             ...c,
             id: randomUUID(),
-            taskId: copy.id,
+            taskId: copyId,
             eventIdAtRecord: event.id,
           });
       }
     }
-    for (const d of source.dependencies)
-      if (!d.retiredAt && ids.has(d.sourceTaskId) && ids.has(d.targetTaskId))
-        this.createDependency(event.id, {
+    this.insertInitialDependencies(
+      event.id,
+      [...ids.values()],
+      source.dependencies
+        .filter(
+          (d) =>
+            !d.retiredAt && ids.has(d.sourceTaskId) && ids.has(d.targetTaskId),
+        )
+        .map((d) => ({
           sourceTaskId: ids.get(d.sourceTaskId)!,
           targetTaskId: ids.get(d.targetTaskId)!,
-        });
+        })),
+    );
     if (p.mode === "deep")
       for (const c of source.eventComments)
         this.insert("comments", { ...c, id: randomUUID(), eventId: event.id });
+    this.flushLayouts();
     return this.getEvent(event.id);
   }
   exportEvent(id: string): C.EventShareBundle {
     const b = this.exportBackup(),
-      event = this.require<C.EventRecord>("events", id),
+      event =
+        b.events.find((e) => e.id === id) ??
+        this.require<C.EventRecord>("events", id),
       tasks = b.tasks.filter((t) => t.eventId === id),
       ids = new Set(tasks.map((t) => t.id)),
       comments = b.comments.filter(
@@ -1045,8 +1408,14 @@ export class SagnexStore {
       externalReferences,
     };
   }
-  delete(table: string, id: string) {
-    this.require(table, id);
+  delete(table: string, id: string): void {
+    if (!this.dirtyLayoutEventIds)
+      return this.write<void>(undefined, {}, () => this.delete(table, id));
+    const row = this.require(table, id);
+    if (table === "tasks") {
+      this.assertEventWritable(row.eventId);
+      this.dirty(row.eventId);
+    }
     this.context.raw.prepare(`DELETE FROM ${table} WHERE id=?`).run(id);
   }
   deleteArchivedEvent(id: string) {
@@ -1116,6 +1485,40 @@ export class SagnexStore {
     const result: any = { schemaVersion: 4, exportedAt: now() };
     for (const [key, table] of Object.entries(tables))
       result[key] = this.all(table);
+    result.events = result.events.map(
+      ({ layoutRevision, epoch, ...record }: C.EventRecord) => {
+        void layoutRevision;
+        void epoch;
+        return record;
+      },
+    );
+    for (const r of result.operationReceipts) {
+      if (
+        /"layoutRevision"|"sourceLayoutRevision"|"targetLayoutRevision"|"epoch"/.test(
+          r.responseJson,
+        )
+      )
+        r.responseJson = JSON.stringify(
+          JSON.parse(r.responseJson),
+          function (key, value) {
+            // Client-local task keys are arbitrary, including "epoch" and "layoutRevision".
+            if (
+              (key === "epoch" || key === "layoutRevision") &&
+              typeof this.layoutRevision === "number" &&
+              typeof this.layoutMode === "string"
+            )
+              return undefined;
+            if (
+              (key === "sourceLayoutRevision" ||
+                key === "targetLayoutRevision") &&
+              typeof this.sourceRevision === "number" &&
+              typeof this.targetRevision === "number"
+            )
+              return undefined;
+            return value;
+          },
+        );
+    }
     result.labels = result.labels.map(({ normalizedName: _, ...r }: any) => {
       void _;
       return r;
@@ -1138,6 +1541,9 @@ export class SagnexStore {
       writeFileSync(backupPath, JSON.stringify(this.exportBackup()));
     }
     this.context.raw.transaction(() => {
+      this.context.raw
+        .prepare("UPDATE layout_instance SET epoch=?")
+        .run(randomUUID());
       for (const table of [
         "operation_receipts",
         "event_relations",
@@ -1170,12 +1576,18 @@ export class SagnexStore {
         for (const r of backup[key])
           this.insert(
             tables[key],
-            key === "labels"
+            key === "events"
               ? {
                   ...r,
-                  normalizedName: (r as C.Label).name.trim().toLowerCase(),
+                  layoutMode: (r as C.EventRecord).layoutMode ?? "manual",
+                  layoutRevision: 1,
                 }
-              : r,
+              : key === "labels"
+                ? {
+                    ...r,
+                    normalizedName: (r as C.Label).name.trim().toLowerCase(),
+                  }
+                : r,
           );
     })();
     return { backupPath };

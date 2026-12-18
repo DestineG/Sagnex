@@ -36,7 +36,11 @@ describe("v10 transactional kernel", () => {
   it("preserves execution timestamps/revisions during layout edits and applies CAS", () => {
     const e = s.createEvent({ title: "e" }),
       t = s.createTask(e.id, { title: "t" });
-    s.updateLayout(e.id, { positions: [{ taskId: t.id, x: -12.75, y: 900 }] });
+    s.updateLayout(e.id, {
+      expectedLayoutRevision: s.getEvent(e.id).layoutRevision,
+      expectedEpoch: s.getEvent(e.id).epoch,
+      positions: [{ taskId: t.id, x: -12.75, y: 900 }],
+    });
     expect(s.task(t.id)).toEqual({ ...t, positionX: -12.75, positionY: 900 });
     expect(() =>
       s.updateTask(t.id, { title: "bad", expectedRevision: 2 }),
@@ -105,7 +109,11 @@ describe("v10 transactional kernel", () => {
     };
     expect(() => tx(() => s.moveApply(apply))).toThrow("Confirm boundary");
     expect(s.task(x.id).eventId).toBe(a.id);
-    s.updateLayout(a.id, { positions: [{ taskId: x.id, x: 999, y: 0 }] });
+    s.updateLayout(a.id, {
+      expectedLayoutRevision: s.getEvent(a.id).layoutRevision,
+      expectedEpoch: s.getEvent(a.id).epoch,
+      positions: [{ taskId: x.id, x: 999, y: 0 }],
+    });
     expect(() => tx(() => s.moveApply(apply))).toThrow("stale");
     const fresh = s.movePreview(input);
     const result = tx(() =>

@@ -18,7 +18,7 @@ const help = `Sagnex v10
   plan --file <path> [--dry-run]
   event edit <event> [--title] [--desc] [--kind] [--priority] [--summary] [--labels]
   event copy <event> <title> [--mode shallow|deep]
-  archive|restore <event> | history <task> | layout <event> [--file <path>]
+  archive|restore <event> | history <task> | layout <event> [--force] [--file <path>]
   dep add <event> <source> <target> | rm <id> [--retire-reason <reason>]
   digest [--since 7d] | timeline [--since 30d] | search <query>
   label list | create <name> [--color] [--icon] | backup export [-o <path>]

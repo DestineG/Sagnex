@@ -9,7 +9,7 @@ const e = '11111111-1111-4111-8111-111111111111', t = '22222222-2222-4222-8222-2
 const task = { id: t, title: 'Task', eventId: e, revision: 3, archivedAt: null };
 const graph = { id: e, title: 'Event', revision: 2, kind: 'project', archivedAt: null, tasks: [task], dependencies: [] };
 function fixture() {
-  const methods = ['brief', 'listEvents', 'getEvent', 'getTask', 'search', 'review', 'timeline', 'createComment', 'transitionTask', 'getWorkspace', 'createTask', 'setFocus', 'removeFocus', 'planEvent', 'updateEvent', 'updateTask', 'archiveTask', 'createDependency', 'retireDependency', 'updateLayout', 'movePreview', 'moveApply', 'setRelation', 'removeRelation', 'listLabels', 'exportBackup', 'health', 'authStatus', 'probeDestructiveGuard'];
+  const methods = ['brief', 'listEvents', 'getEvent', 'getTask', 'search', 'review', 'timeline', 'createComment', 'transitionTask', 'getWorkspace', 'createTask', 'setFocus', 'removeFocus', 'planEvent', 'updateEvent', 'updateTask', 'archiveTask', 'createDependency', 'retireDependency', 'layoutAction', 'movePreview', 'moveApply', 'setRelation', 'removeRelation', 'listLabels', 'exportBackup', 'health', 'authStatus', 'probeDestructiveGuard'];
   const mock = Object.fromEntries(methods.map(name => [name, vi.fn().mockResolvedValue({ id: t, revision: 3 })]));
   mock.getEvent!.mockImplementation(async (id: string) => ({ ...graph, id }));
   mock.getTask!.mockResolvedValue({ task, event: graph });
@@ -87,4 +87,31 @@ describe('v10 thin CLI', () => {
     mock.health!.mockResolvedValue({ name: 'sagnex', ok: true }); expect((await run(['doctor'])).exitCode).toBe(1);
   });
   it('parser rejects missing values and unknown options', () => { expect(() => parseArgv(['event', 'edit', e, '--title'])).toThrow('Missing value'); expect(() => parseArgv(['brief', '--bogus'])).toThrow('Unknown option'); expect(parseArgv(['list', '--focused=false']).flags.focused).toBe(false); });
+});
+
+it('honors manual layouts and omits default coordinates',async()=>{
+ const {mock,run}=fixture();
+ mock.getEvent!.mockResolvedValue({...graph,layoutMode:'manual',layoutRevision:8,epoch:other});
+ mock.layoutAction!.mockResolvedValueOnce({skipped:true}).mockResolvedValue({skipped:false});
+ expect((await run(['layout',e])).text).toContain('--force');
+ await run(['layout',e,'--force']);
+ expect(mock.layoutAction!.mock.calls[1]![1]).toMatchObject({intent:'reflow',expectedLayoutRevision:8,epoch:other,force:true});
+ await run(['task','add',e,'Task']);
+ expect(mock.createTask!.mock.calls[0]![1].positionX).toBeUndefined();
+ await expect(run(['task','add',e,'Task','--x','1'])).rejects.toThrow();
+});
+
+it('never combines stale file revisions with a newly fetched epoch', async () => {
+  const { mock, run } = fixture();
+  mock.getEvent!.mockResolvedValue({ ...graph, layoutRevision: 1, epoch: other });
+  const dir = mkdtempSync(join(tmpdir(), 'sagnex-layout-'));
+  dirs.push(dir);
+  const file = join(dir, 'positions.json');
+  const input = { positions: [{ taskId: t, x: 1, y: 2 }], expectedLayoutRevision: 1 };
+  writeFileSync(file, JSON.stringify(input));
+  await expect(run(['layout', e, '--file', file])).rejects.toThrow('expectedEpoch');
+  expect(mock.layoutAction).not.toHaveBeenCalled();
+  writeFileSync(file, JSON.stringify({ ...input, expectedEpoch: dep }));
+  await run(['layout', e, '--file', file]);
+  expect(mock.layoutAction!.mock.calls[0]![1]).toMatchObject({ intent: 'drag', epoch: dep, expectedLayoutRevision: 1 });
 });

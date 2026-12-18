@@ -1,6 +1,9 @@
+import { randomUUID } from "node:crypto";
+import { computeAutoLayout, computeLegacySdkLayout } from "@sagnex/core/layout";
+import type { Dependency, EventRecord } from "@sagnex/contracts";
 import Database from "better-sqlite3";
 import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import {
   drizzle,
   type BetterSQLite3Database,
@@ -16,37 +19,135 @@ export interface DatabaseContext {
   close(): void;
 }
 const ddl = schema.v10SchemaSql;
+function backupBeforeMigration(
+  raw: Database.Database,
+  path: string,
+  version: number,
+) {
+  const dir = join(dirname(path), "backups");
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, "before-v12-" + randomUUID() + ".sqlite");
+  raw.prepare("VACUUM INTO ?").run(file);
+  const check = new Database(file, { readonly: true });
+  try {
+    if (
+      check.pragma("integrity_check", { simple: true }) !== "ok" ||
+      check.pragma("user_version", { simple: true }) !== version
+    )
+      throw Error("Invalid pre-migration backup");
+  } finally {
+    check.close();
+  }
+}
+
+function installLayoutSchema(raw: Database.Database) {
+  raw.exec(schema.layoutSchemaSql);
+  raw.prepare("INSERT INTO layout_instance VALUES(1,?)").run(randomUUID());
+}
+
+function migrateLayout(raw: Database.Database, path: string) {
+  const store = new SagnexStore({
+    raw,
+    db: drizzle(raw, { schema }),
+    path,
+    close: () => raw.close(),
+  });
+  raw
+    .transaction(() => {
+      installLayoutSchema(raw);
+      raw.exec("UPDATE events SET layout_mode='manual'");
+      const before = store.exportBackup();
+      if (!validateBackupV4Integrity(before).valid)
+        throw Error("Invalid v11 layout data");
+      const save = raw.prepare(
+        "INSERT INTO layout_migration_v12 VALUES(?,?,?)",
+      );
+      const write = raw.prepare(
+        "UPDATE task_layouts SET x=?,y=? WHERE task_id=?",
+      );
+      const deps = store.all<Dependency>("dependencies", "retired_at IS NULL");
+      for (const event of store.all<EventRecord>(
+        "events",
+        "archived_at IS NULL",
+      )) {
+        const tasks = store.rawTasks(event.id).filter((t) => !t.archivedAt);
+        if (tasks.length === 1) continue;
+        const old = tasks.map((t) => ({
+          taskId: t.id,
+          x: t.positionX,
+          y: t.positionY,
+        }));
+        const byId = new Map(old.map((p) => [p.taskId, p]));
+        const stacked = [0, 80].some((v) =>
+          old.every((p) => p.x === v && p.y === v),
+        );
+        if (
+          !stacked &&
+          !computeLegacySdkLayout(tasks, deps).every(
+            (p) =>
+              byId.get(p.taskId)?.x === p.x && byId.get(p.taskId)?.y === p.y,
+          )
+        )
+          continue;
+        save.run(
+          event.id,
+          !tasks.length ? "empty" : stacked ? "stacked" : "legacy-sdk",
+          JSON.stringify(old),
+        );
+        store.update("events", event.id, { layoutMode: "auto" });
+        for (const p of computeAutoLayout(tasks, deps))
+          if (write.run(p.x, p.y, p.taskId).changes !== 1)
+            throw Error("Layout row missing");
+      }
+      const after = store.exportBackup();
+      if (
+        before.events.length !== after.events.length ||
+        before.tasks.length !== after.tasks.length ||
+        after.tasks.length !== after.taskLayouts.length ||
+        (raw.pragma("foreign_key_check") as unknown[]).length ||
+        raw.pragma("integrity_check", { simple: true }) !== "ok" ||
+        !validateBackupV4Integrity(after).valid
+      )
+        throw Error("Migration v11->v12 integrity check failed");
+      raw.pragma("user_version = 12");
+    })
+    .immediate();
+}
 export function createDatabase(path: string): DatabaseContext {
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
   const raw = new Database(path);
   try {
     const version = raw.pragma("user_version", { simple: true }) as number;
-    if (version > 11)
+    if (version > 12)
       throw new Error(`Unsupported database version ${version}`);
     const exists = raw
       .prepare(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'",
       )
       .get();
-    if (exists && version !== 9 && version !== 10 && version !== 11)
+    if (
+      exists &&
+      version !== 9 &&
+      version !== 10 &&
+      version !== 11 &&
+      version !== 12
+    )
       throw new Error(
         `Unsupported legacy database version ${version}; upgrade to v9 first`,
       );
-    if (version === 10 && exists) {
+    if (exists && version < 12 && path !== ":memory:")
+      backupBeforeMigration(raw, path, version);
+    if (!exists && version === 0) {
       raw.transaction(() => {
-        const cols = raw.prepare("PRAGMA table_info(tasks)").all() as { name: string }[];
-        if (!cols.some((c) => c.name === "node_kind")) {
-          raw.exec(
-            "ALTER TABLE tasks ADD COLUMN node_kind TEXT NOT NULL DEFAULT 'task' CHECK(node_kind IN ('task','head'))",
-          );
-        }
-        if ((raw.pragma("foreign_key_check") as unknown[]).length)
-          throw new Error("Migration v10->v11 foreign key check failed");
-        if (raw.pragma("integrity_check", { simple: true }) !== "ok")
-          throw new Error("Migration v10->v11 integrity check failed");
-        raw.pragma("user_version = 11");
+        raw.exec(schema.v12SchemaSql);
+        raw
+          .prepare("INSERT INTO layout_instance VALUES(1,?)")
+          .run(randomUUID());
+        raw.pragma("user_version = 12");
       })();
-    } else if (version !== 11) {
+    } else if (!exists) {
+      throw Error("Missing events table");
+    } else if (version === 9) {
       raw.pragma("foreign_keys = OFF");
       raw.transaction(() => {
         const names = (
@@ -71,7 +172,6 @@ export function createDatabase(path: string): DatabaseContext {
             if (name === "tasks") {
               delete value.position_x;
               delete value.position_y;
-              if (!("node_kind" in value)) value.node_kind = "task";
             }
             if (name === "dependencies") delete value.event_id;
             if (name === "task_comments") {
@@ -130,10 +230,27 @@ export function createDatabase(path: string): DatabaseContext {
             "Migration domain integrity failed: " +
               JSON.stringify(integrity.issues),
           );
-        raw.pragma("user_version = 11");
+        raw.pragma("user_version = 10");
       })();
     }
     raw.pragma("foreign_keys = ON");
+    if (raw.pragma("user_version", { simple: true }) === 10) {
+      raw.transaction(() => {
+        const cols = raw.prepare("PRAGMA table_info(tasks)").all() as {
+          name: string;
+        }[];
+        if (!cols.some((c) => c.name === "node_kind")) {
+          raw.exec(`ALTER TABLE tasks ADD COLUMN ${schema.nodeKindColumn}`);
+        }
+        if ((raw.pragma("foreign_key_check") as unknown[]).length)
+          throw new Error("Migration v10->v11 foreign key check failed");
+        if (raw.pragma("integrity_check", { simple: true }) !== "ok")
+          throw new Error("Migration v10->v11 integrity check failed");
+        raw.pragma("user_version = 11");
+      })();
+    }
+    if (raw.pragma("user_version", { simple: true }) === 11)
+      migrateLayout(raw, path);
     if (path !== ":memory:") raw.pragma("journal_mode = WAL");
     return {
       raw,

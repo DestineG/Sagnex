@@ -1,4 +1,5 @@
-import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { sql } from "drizzle-orm";
+import { check, integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 export const webdavSettings = sqliteTable("webdav_settings", {
   id: text("id").primaryKey(),
   endpoint: text("endpoint").notNull(),
@@ -26,7 +27,47 @@ export const sessions = sqliteTable("sessions", {
   absoluteExpiresAt: text("absolute_expires_at").notNull(),
 });
 
-export const v10SchemaSql = `CREATE TABLE events (
+export const events = sqliteTable(
+  "events",
+  {
+    id: text("id").primaryKey(),
+    title: text("title").notNull(),
+    description: text("description").notNull().default(""),
+    kind: text("kind").notNull().default("project"),
+    priority: text("priority").notNull().default("medium"),
+    summary: text("summary"),
+    archivedAt: text("archived_at"),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+    revision: integer("revision").notNull().default(1),
+    layoutMode: text("layout_mode", { enum: ["auto", "manual"] })
+      .notNull()
+      .default("auto"),
+    layoutRevision: integer("layout_revision").notNull().default(1),
+  },
+  (table) => [
+    check("events_layout_mode", sql`${table.layoutMode} IN ('auto','manual')`),
+    check("events_layout_revision", sql`${table.layoutRevision} >= 1`),
+  ],
+);
+export const nodeKindColumn =
+  "node_kind TEXT NOT NULL DEFAULT 'task' CHECK(node_kind IN ('task','head'))";
+const modeColumn =
+  "layout_mode TEXT NOT NULL DEFAULT 'auto' CHECK(layout_mode IN ('auto','manual'))";
+const revisionColumn =
+  "layout_revision INTEGER NOT NULL DEFAULT 1 CHECK(layout_revision>=1)";
+const layoutTables = `
+ CREATE TABLE layout_instance(id INTEGER PRIMARY KEY CHECK(id=1),epoch TEXT NOT NULL);
+ CREATE TABLE layout_migration_v12(event_id TEXT PRIMARY KEY,reason TEXT NOT NULL,positions_json TEXT NOT NULL);
+`;
+export const layoutSchemaSql = `
+ ALTER TABLE events ADD COLUMN ${modeColumn};
+ ALTER TABLE events ADD COLUMN ${revisionColumn};
+ ${layoutTables}`;
+
+// Keep fresh DDL identical to SQLite's ADD COLUMN result for upgraded databases.
+function schemaSql(version: 10 | 12) {
+  return `CREATE TABLE events (
   id          TEXT PRIMARY KEY NOT NULL,
   title       TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
@@ -37,21 +78,20 @@ export const v10SchemaSql = `CREATE TABLE events (
   created_at  TEXT NOT NULL,
   updated_at  TEXT NOT NULL,
   revision    INTEGER NOT NULL DEFAULT 1 CHECK(revision > 0)
-);
+${version === 12 ? `, ${modeColumn}, ${revisionColumn}` : ""});
 
 CREATE TABLE tasks (
   id                TEXT PRIMARY KEY NOT NULL,
   event_id          TEXT NOT NULL REFERENCES events(id) ON DELETE RESTRICT,
   title             TEXT NOT NULL,
   description       TEXT NOT NULL DEFAULT '',
-  node_kind         TEXT NOT NULL DEFAULT 'task' CHECK(node_kind IN ('task','head')),
   status            TEXT NOT NULL CHECK(status IN ('not_started','in_progress','paused','completed')),
   archived_at       TEXT,
   created_at        TEXT NOT NULL,
   updated_at        TEXT NOT NULL,
   status_changed_at TEXT NOT NULL,
   revision          INTEGER NOT NULL DEFAULT 1 CHECK(revision > 0)
-);
+${version === 12 ? `, ${nodeKindColumn}` : ""});
 
 
 CREATE TABLE task_layouts (
@@ -196,3 +236,6 @@ CREATE TRIGGER dependencies_update_guard BEFORE UPDATE ON dependencies WHEN NEW.
 SELECT CASE WHEN (SELECT event_id FROM tasks WHERE id=NEW.source_task_id) <> (SELECT event_id FROM tasks WHERE id=NEW.target_task_id) OR EXISTS(SELECT 1 FROM tasks WHERE id IN (NEW.source_task_id,NEW.target_task_id) AND archived_at IS NOT NULL) THEN RAISE(ABORT,'Invalid active dependency') END; END;
 CREATE TRIGGER tasks_owner_guard AFTER UPDATE OF event_id,archived_at ON tasks BEGIN
 SELECT CASE WHEN EXISTS(SELECT 1 FROM dependencies d JOIN tasks s ON s.id=d.source_task_id JOIN tasks t ON t.id=d.target_task_id WHERE d.retired_at IS NULL AND (s.event_id<>t.event_id OR s.archived_at IS NOT NULL OR t.archived_at IS NOT NULL)) THEN RAISE(ABORT,'Invalid active dependency') END; END;`;
+}
+export const v10SchemaSql = schemaSql(10);
+export const v12SchemaSql = schemaSql(12) + layoutTables;

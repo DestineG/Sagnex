@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import * as C from '@sagnex/contracts';
 import { computeTopologicalLayers } from '@sagnex/core';
-import { resolveEvent, resolveTask, resolveEntity, layoutEvent, type SagnexClient, type WriteOptions } from '@sagnex/sdk';
+import { reflowInput, resolveEvent, resolveTask, resolveEntity, type SagnexClient, type WriteOptions } from '@sagnex/sdk';
 import { CliError } from '@sagnex/sdk/node';
 import { stringFlag, type ParsedArgs } from './args.js';
 export interface CommandOutput { data: unknown; text: string; exitCode?: number }
@@ -98,7 +98,21 @@ export async function executeCommand(client: SagnexClient, parsed: ParsedArgs): 
       const e = await event(2);
       return output(await client.createDependency(e.id, { sourceTaskId: (await resolveTask(client, arg(3, 'Source required'), e.id)).task.id, targetTaskId: (await resolveTask(client, arg(4, 'Target required'), e.id)).task.id, expectedRevision }, write));
     }
-    case 'layout': { const graph = await client.getEvent((await event(1)).id); const input = s('file') ? C.updateLayoutInputSchema.parse(JSON.parse(readFileSync(s('file')!, 'utf8'))) : layoutEvent(graph); if (input.positions.length) await client.updateLayout(graph.id, input, write); return output(input); }
+    case 'layout': {
+      const graph=await client.getEvent((await event(1)).id);
+      const file=s('file');
+      const input=file?C.updateLayoutInputSchema.parse(JSON.parse(readFileSync(file,'utf8'))):null;
+      if (input && (input.expectedLayoutRevision === undefined) !== (input.expectedEpoch === undefined))
+        throw new CliError('布局文件必须同时提供 expectedLayoutRevision 和 expectedEpoch，或同时省略', 2, 'INVALID_ARGS');
+      if(!f.force&&graph.layoutMode==='manual'&&file)return output({skipped:true},'当前为手工布局已跳过，如需强制重排请加 --force');
+      const action = input ? C.layoutActionInputSchema.parse({
+        intent: 'drag', positions: input.positions,
+        expectedLayoutRevision: input.expectedLayoutRevision ?? graph.layoutRevision,
+        epoch: input.expectedEpoch ?? graph.epoch
+      }) : reflowInput(graph, f.force === true);
+      const result = await client.layoutAction(graph.id, action, write);
+      return output(result,result.skipped?'当前为手工布局已跳过，如需强制重排请加 --force':undefined);
+    }
     case 'digest': return output(await client.review(C.reviewQuerySchema.parse({ since: since(s('since') ?? '7d'), until: s('until') })));
     case 'timeline': return output(await client.timeline(C.timelineQuerySchema.parse({ since: since(s('since') ?? '30d'), until: s('until') })));
     case 'search': return output(await client.search({ q: required(p.slice(1).join(' '), 'search <q>') }));

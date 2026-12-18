@@ -1,9 +1,9 @@
 import type { EventGraph, EventSummary, MoveTasksPreviewResult, Task } from '@sagnex/contracts';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../api';
+import { afterEach,beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError,api } from '../api';
 import { EventEditorPage } from './EventEditorPage';
 
 const now = '2026-12-17T10:00:00.000Z';
@@ -70,6 +70,120 @@ describe('EventEditorPage adaptive list/canvas mode, batch move flow, and succes
     vi.spyOn(api, 'listLabels').mockResolvedValue([]);
     vi.spyOn(api, 'getTaskHistory').mockResolvedValue([]);
     vi.spyOn(api, 'listTaskComments').mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+  function canvas() {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      }
+    );
+    const id = '11111111-1111-4111-8111-111111111111';
+    const tasks = ['h', 'a', 'b', 'gate', 'x'].map((key, i) => ({
+      ...makeTask(id, key, key),
+      positionX: i * 292,
+      nodeKind: key === 'h' || key === 'gate' ? ('head' as const) : ('task' as const)
+    }));
+    const graph: EventGraph = {
+      ...makeEventSummary(id, 'Canvas'),
+      layoutMode: 'manual',
+      layoutRevision: 7,
+      epoch: crypto.randomUUID(),
+      tasks,
+      dependencies: tasks
+        .slice(1)
+        .map((t, i) => ({
+          id: 'edge' + i,
+          sourceTaskId: tasks[i]!.id,
+          targetTaskId: t.id,
+          createdAt: now,
+          retiredAt: null,
+          retirementReason: null
+        })),
+      relations: [],
+      eventComments: []
+    };
+    vi.spyOn(api, 'getEvent').mockResolvedValue(graph);
+    return graph;
+  }
+  it('focuses only the selected head topic and stops before a task-to-head stage gate', async () => {
+    const graph = canvas();
+    const { container } = renderEditor('/events/' + graph.id + '?task=h');
+    await screen.findByText('重新排版');
+    await waitFor(() => expect(container.querySelector('[data-topic="h"] rect')).toHaveAttribute('width', '804'));
+    expect(container.querySelector('[data-topic="gate"] rect')).toHaveAttribute('width', '512');
+    expect(container.querySelector('[data-id="b"]')).toHaveStyle({ opacity: '1' });
+    expect(container.querySelector('[data-id="gate"]')).toHaveStyle({ opacity: '0.25' });
+    expect(container.querySelector('#topic-dot-green circle')).toHaveAttribute('r', '3.2');
+  });
+  it.each([true, false])('reflows a manual canvas and allows five seconds to undo (restore %s)', async (restore) => {
+    const graph = canvas();
+    const positions = graph.tasks.map((t) => ({ taskId: t.id, x: t.positionX, y: t.positionY }));
+    const action = vi
+      .spyOn(api, 'layoutAction')
+      .mockResolvedValueOnce({
+        positions: positions.map((p) => ({ ...p, y: 0 })),
+        layoutMode: 'auto',
+        layoutRevision: 8,
+        epoch: graph.epoch!,
+        skipped: false
+      })
+      .mockResolvedValueOnce({
+        positions,
+        layoutMode: 'manual',
+        layoutRevision: 9,
+        epoch: graph.epoch!,
+        skipped: false
+      });
+    renderEditor('/events/' + graph.id);
+    const button = await screen.findByText('重新排版');
+    expect(screen.getByText(/已固定手工位置/)).toBeInTheDocument();
+    vi.useFakeTimers();
+    await act(async () => {
+      fireEvent.click(button);
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(action).toHaveBeenCalledWith(graph.id, {
+      intent: 'reflow',
+      force: true,
+      expectedLayoutRevision: 7,
+      epoch: graph.epoch
+    });
+    expect(screen.getByText('自动排版中')).toHaveAttribute('title', '结构变化自动整理；拖动卡片可固定手工位置');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4997);
+    });
+    const undo = screen.getByText('撤销');
+    await act(async () => {
+      if (restore) fireEvent.click(undo);
+      await vi.advanceTimersByTimeAsync(5);
+    });
+    expect(screen.queryByText('撤销')).toBeNull();
+    if (restore) {
+      expect(action).toHaveBeenLastCalledWith(graph.id, {
+        intent: 'restore',
+        expectedLayoutRevision: 8,
+        epoch: graph.epoch,
+        positions
+      });
+      expect(screen.getByText(/已固定手工位置/)).toBeInTheDocument();
+    } else expect(action).toHaveBeenCalledOnce();
+  });
+  it('refreshes conflicting layouts without retrying stale coordinates', async () => {
+    const graph = canvas();
+    const action = vi.spyOn(api, 'layoutAction').mockRejectedValue(new ApiError('Conflict', 409));
+    renderEditor('/events/' + graph.id);
+    fireEvent.click(await screen.findByText('重新排版'));
+    expect(await screen.findByText(/布局已被其他操作更新/)).toBeInTheDocument();
+    expect(action).toHaveBeenCalledOnce();
+    expect(api.getEvent).toHaveBeenCalledTimes(2);
   });
 
   it('defaults collection events to List View, supports batch lossless move with boundary confirmation, and shows successor Focus prompt on task completion', async () => {

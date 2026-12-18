@@ -1,7 +1,14 @@
-import type { EventGraph, UpdateLayoutInput } from '@sagnex/contracts';
-import { computeTopologicalLayers } from '@sagnex/core';
-/** Deterministic layered layout; execution facts and revisions remain server-owned. */
-export function layoutEvent(graph: EventGraph): UpdateLayoutInput {
-  return { positions: computeTopologicalLayers(graph.tasks.filter(t => !t.archivedAt).map(t => t.id), graph.dependencies)
-    .flatMap((layer, column) => layer.map((taskId, row) => ({ taskId, x: 80 + column * 320, y: 80 + row * 160 }))) };
+import { layoutActionInputSchema, type EventGraph } from '@sagnex/contracts';
+import { computeAutoLayout } from '@sagnex/core/layout';
+
+/** Local preview only. It deliberately carries no write preconditions. */
+export function layoutEvent(graph: Pick<EventGraph, 'tasks' | 'dependencies'>) {
+  return { positions: computeAutoLayout(graph.tasks, graph.dependencies) };
+}
+
+/** Apply via client.layoutAction so manual layouts are protected by default. */
+export function reflowInput(graph: Pick<EventGraph, 'layoutRevision' | 'epoch'>, force = false) {
+  return layoutActionInputSchema.parse({
+    intent: 'reflow', force, epoch: graph.epoch, expectedLayoutRevision: graph.layoutRevision
+  });
 }

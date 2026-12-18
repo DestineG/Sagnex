@@ -242,7 +242,9 @@ describe("Phase 3 audit regressions", () => {
     }
     expect(s.exportBackup().events).toEqual(before.events);
     expect(s.exportBackup().tasks).toEqual(before.tasks);
-    s.archiveTask(a.id, { archived: false });
+    expect(() => s.archiveTask(a.id, { archived: false })).toThrow(
+      expect.objectContaining(error),
+    );
     s.updateEvent(e.id, { archived: false, title: "restored" });
     expect(s.getEvent(e.id).title).toBe("restored");
   });

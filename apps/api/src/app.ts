@@ -186,7 +186,7 @@ export function createApp(
   app.get("/api/health", async () => ({
     status: "ok",
     service: "sagnex",
-    version: 11,
+    version: 12,
   }));
 
   app.get("/api/auth/status", async (request, reply) => {
@@ -331,9 +331,20 @@ export function createApp(
         const key = request.headers["idempotency-key"];
         if (Array.isArray(key))
           throw new StoreError(400, "Invalid idempotency key");
+        let body = request.body;
+        if (key && url === "/api/events/:id/layout/actions") {
+          // CLI/MCP refresh the graph on retry. The revision guards execution,
+          // while epoch, intent, positions and force identify the command.
+          const parsed = C.layoutActionInputSchema.parse(body);
+          if (parsed.intent !== "restore") {
+            const { expectedLayoutRevision, ...command } = parsed;
+            void expectedLayoutRevision;
+            body = command;
+          }
+        }
         const result = store.write(
           key,
-          { method, url: request.url, body: request.body },
+          { method, url: request.url, body },
           () => ({
             status:
               url === "/api/events/plan" &&
@@ -373,6 +384,9 @@ export function createApp(
   mutation("DELETE", "/api/events/:id", 204, (r) => {
     store.deleteArchivedEvent(id(r));
   });
+  mutation("POST", "/api/events/:id/layout/actions", 200, (r) =>
+    store.layoutAction(id(r), r.body),
+  );
   mutation("PATCH", "/api/events/:id/layout", 204, (r) =>
     store.updateLayout(id(r), r.body),
   );
@@ -506,8 +520,16 @@ export function createApp(
   app.get("/api/webdav/auto-backups/:name", async (request) =>
     webdav.downloadAuto(backupNameParamsSchema.parse(request.params).name),
   );
-  app.post("/api/webdav/auto-backups/:name/restore", async (request) =>
-    webdav.restoreAuto(backupNameParamsSchema.parse(request.params).name),
+  preparedMutation(
+    "POST",
+    "/api/webdav/auto-backups/:name/restore",
+    200,
+    async (request) => {
+      const backup = await webdav.exclusive(() =>
+        webdav.downloadAuto(backupNameParamsSchema.parse(request.params).name),
+      );
+      return () => store.importBackup(backup);
+    },
   );
   app.get("/api/webdav/backups", async () => webdav.list());
   app.get("/api/webdav/backups/:name", async (request) =>

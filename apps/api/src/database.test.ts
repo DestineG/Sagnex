@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
 import Database from "better-sqlite3";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { readdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createDatabase } from "./database.js";
+import { computeLegacySdkLayout } from "@sagnex/core/layout";
 import { SagnexStore } from "./store.js";
 const directories: string[] = [];
 const path = () => {
@@ -82,9 +83,9 @@ describe("SQLite v10 migration", () => {
   it("rejects future versions before touching schema", () => {
     const file = path(),
       raw = new Database(file);
-    raw.pragma("user_version=12");
+    raw.pragma("user_version=13");
     raw.close();
-    expect(() => createDatabase(file)).toThrow("version 12");
+    expect(() => createDatabase(file)).toThrow("version 13");
     const check = new Database(file);
     expect(check.prepare("SELECT name FROM sqlite_master").all()).toEqual([]);
     check.close();
@@ -106,7 +107,7 @@ describe("SQLite v10 migration", () => {
     const upgraded = createDatabase(file),
       fresh = createDatabase(":memory:");
     try {
-      expect(upgraded.raw.pragma("user_version", { simple: true })).toBe(11);
+      expect(upgraded.raw.pragma("user_version", { simple: true })).toBe(12);
       for (const name of names) {
         const rows = upgraded.raw
           .prepare(
@@ -216,6 +217,7 @@ describe("SQLite v10 migration", () => {
         ],
       };
       s.importBackup(v3);
+      expect(s.getEvent(e).layoutMode).toBe("manual");
       const b = s.exportBackup();
       expect(b.comments[0]).toMatchObject({
         content: " historical\n ",
@@ -227,4 +229,164 @@ describe("SQLite v10 migration", () => {
       db.close();
     }
   });
+});
+
+it("repairs only exact v11 fingerprints and retains a migration audit", () => {
+  const file = path(),
+    seed = createDatabase(file),
+    s = new SagnexStore(seed);
+  const ids: Record<string, string> = {};
+  for (const kind of [
+    "empty",
+    "single",
+    "manual",
+    "legacy",
+    "swapped",
+    "stacked",
+    "zero",
+    "archived",
+  ]) {
+    const ev = s.createEvent({ title: kind });
+    ids[kind] = ev.id;
+    if (kind === "empty") continue;
+    for (let i = 0; i < (kind === "single" ? 1 : 3); i++)
+      s.createTask(ev.id, { title: String(i) });
+    const tasks = s.rawTasks(ev.id);
+    const old = computeLegacySdkLayout(tasks, []);
+    for (const [i, p] of old.entries()) {
+      const y =
+        kind === "legacy"
+          ? p.y
+          : kind === "swapped"
+            ? old[2 - i]!.y
+            : kind === "manual" && i === 2
+              ? 550
+              : kind === "zero"
+                ? 0
+                : 80;
+      seed.raw
+        .prepare("UPDATE task_layouts SET x=?,y=? WHERE task_id=?")
+        .run(kind === "zero" ? 0 : 80, y, p.taskId);
+    }
+    if (kind === "archived") s.setArchived(ev.id, true);
+  }
+  const before = s.exportBackup().taskLayouts;
+  seed.raw.exec(
+    "DROP TABLE layout_instance; DROP TABLE layout_migration_v12; ALTER TABLE events DROP COLUMN layout_revision; ALTER TABLE events DROP COLUMN layout_mode; PRAGMA user_version=11",
+  );
+  seed.close();
+  const upgraded = createDatabase(file);
+  try {
+    const store = new SagnexStore(upgraded);
+    expect(upgraded.raw.pragma("user_version", { simple: true })).toBe(12);
+    for (const [kind, id] of Object.entries(ids)) {
+      const repaired = ["empty", "legacy", "stacked", "zero"].includes(kind);
+      expect(store.getEvent(id).layoutMode).toBe(repaired ? "auto" : "manual");
+      const audit = store.all("layout_migration_v12", "event_id=?", [id]);
+      expect(audit).toHaveLength(repaired ? 1 : 0);
+      const tasks = store.rawTasks(id);
+      if (repaired)
+        expect(
+          new Set(tasks.map((t) => t.positionX + "," + t.positionY)).size,
+        ).toBe(tasks.length);
+      else
+        for (const t of tasks)
+          expect(before).toContainEqual({
+            taskId: t.id,
+            x: t.positionX,
+            y: t.positionY,
+          });
+    }
+  } finally {
+    upgraded.close();
+  }
+  const again = createDatabase(file);
+  try {
+    expect(new SagnexStore(again).all("layout_migration_v12")).toHaveLength(4);
+  } finally {
+    again.close();
+  }
+});
+it("round trips layout mode without runtime revisions and rotates the epoch on import", () => {
+  const ctx = createDatabase(":memory:"),
+    store = new SagnexStore(ctx);
+  try {
+    const event = store.write("create", {}, () =>
+      store.createEvent({ title: "example" }),
+    );
+    store.createTask(event.id, { title: "A" });
+    const backup = store.exportBackup();
+    expect(JSON.stringify(backup)).not.toContain("layoutRevision");
+    expect(JSON.stringify(backup)).not.toContain('"epoch"');
+    backup.taskLayouts[0]!.x = 578;
+    store.importBackup(backup);
+    expect(store.getEvent(event.id)).toMatchObject({
+      layoutMode: "auto",
+      layoutRevision: 1,
+      tasks: [{ positionX: 578 }],
+    });
+    delete backup.events[0]!.layoutMode;
+    store.importBackup(backup);
+    expect(store.getEvent(event.id)).toMatchObject({
+      layoutMode: "manual",
+      layoutRevision: 1,
+      tasks: [{ positionX: 578 }],
+    });
+    expect(() =>
+      store.layoutAction(event.id, {
+        intent: "reflow",
+        epoch: event.epoch!,
+        expectedLayoutRevision: 1,
+        force: true,
+      }),
+    ).toThrow("conflict");
+  } finally {
+    ctx.close();
+  }
+});
+
+it("keeps v11 intact and backed up when a task has no layout", () => {
+  const file = path(),
+    seed = createDatabase(file),
+    store = new SagnexStore(seed);
+  store.createTask(store.createEvent({ title: "broken" }).id, {
+    title: "missing",
+  });
+  seed.raw.exec(
+    "DROP TABLE layout_instance; DROP TABLE layout_migration_v12; ALTER TABLE events DROP COLUMN layout_revision; ALTER TABLE events DROP COLUMN layout_mode; DELETE FROM task_layouts; PRAGMA user_version=11",
+  );
+  seed.close();
+  expect(() => createDatabase(file)).toThrow("Invalid v11 layout data");
+  const directory = join(dirname(file), "backups");
+  const snapshot = new Database(
+    join(
+      directory,
+      readdirSync(directory).find((n) => n.startsWith("before-v12-"))!,
+    ),
+    { readonly: true },
+  );
+  try {
+    expect(snapshot.pragma("user_version", { simple: true })).toBe(11);
+    expect(snapshot.prepare("SELECT title FROM tasks").get()).toEqual({
+      title: "missing",
+    });
+  } finally {
+    snapshot.close();
+  }
+  const check = new Database(file);
+  try {
+    expect(check.pragma("user_version", { simple: true })).toBe(11);
+    expect(
+      check
+        .prepare(
+          "SELECT name FROM pragma_table_info('events') WHERE name='layout_mode'",
+        )
+        .get(),
+    ).toBeUndefined();
+    expect(check.prepare("SELECT title FROM tasks").get()).toEqual({
+      title: "missing",
+    });
+  } finally {
+    check.close();
+  }
 });

@@ -50,7 +50,7 @@ import type {
   TransitionTaskResult,
   UpdateEventInput,
   UpdateLabelInput,
-  UpdateLayoutInput,
+  UpdateLayoutInput, LayoutActionInput, LayoutActionResult,
   UpdateTaskInput
 } from '@sagnex/contracts';
 
@@ -172,6 +172,7 @@ export const api = {
   restoreEvent: (id: string, input?: { expectedRevision?: number }) =>
     request<EventGraph>(`/api/events/${id}/restore`, { method: 'POST', ...(input ? json(input) : {}) }),
   deleteEvent: (id: string) => request<void>(`/api/events/${id}`, { method: 'DELETE' }),
+  layoutAction: (eventId:string,input:LayoutActionInput)=>request<LayoutActionResult>(`/api/events/${eventId}/layout/actions`,{method:'POST',...json(input)}),
   updateLayout: (eventId: string, input: UpdateLayoutInput) => request<void>(`/api/events/${eventId}/layout`, { method: 'PATCH', ...json(input) }),
   exportEvent: (id: string) => request<EventShareBundle>(`/api/events/${id}/export`),
 

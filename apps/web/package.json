@@ -12,7 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@dagrejs/dagre": "^1.1.5",
+    "@sagnex/core": "workspace:*",
     "@sagnex/contracts": "workspace:*",
     "@tanstack/react-query": "^5.90.7",
     "@xyflow/react": "^12.9.2",

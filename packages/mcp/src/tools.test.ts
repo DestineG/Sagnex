@@ -8,10 +8,10 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { fileURLToPath } from 'node:url';
 const e = '11111111-1111-4111-8111-111111111111', t = '22222222-2222-4222-8222-222222222222', other = '33333333-3333-4333-8333-333333333333', dep = '44444444-4444-4444-8444-444444444444';
 const task = { id: t, title: 'Task', eventId: e, revision: 3, archivedAt: null };
-const graph = { id: e, title: 'Inbox', revision: 2, kind: 'collection', archivedAt: null, tasks: [task], dependencies: [] };
+const graph = { id: e, epoch: e, layoutRevision: 1, title: 'Inbox', revision: 2, kind: 'collection', archivedAt: null, tasks: [task], dependencies: [] };
 const key = 'stable-action-id';
 function fixture() {
-  const methods = ['brief', 'listEvents', 'getEvent', 'getTask', 'search', 'review', 'timeline', 'batchCreateComments', 'transitionTask', 'getWorkspace', 'createTask', 'setFocus', 'removeFocus', 'planEvent', 'updateEvent', 'updateTask', 'archiveTask', 'createDependency', 'retireDependency', 'updateLayout', 'movePreview', 'moveApply', 'setRelation'];
+  const methods = ['brief', 'listEvents', 'getEvent', 'getTask', 'search', 'review', 'timeline', 'batchCreateComments', 'transitionTask', 'getWorkspace', 'createTask', 'setFocus', 'removeFocus', 'planEvent', 'updateEvent', 'updateTask', 'archiveTask', 'createDependency', 'retireDependency', 'layoutAction', 'movePreview', 'moveApply', 'setRelation'];
   const mock = Object.fromEntries(methods.map(name => [name, vi.fn().mockResolvedValue({ id: t, revision: 3 })]));
   mock.getEvent!.mockImplementation(async (id: string) => ({ ...graph, id }));
   mock.getTask!.mockResolvedValue({ task, event: graph });
@@ -107,7 +107,7 @@ describe('all fifteen tools', () => {
     [{ action: 'archive', taskId: t, input: { archived: false } }, 'archiveTask'],
     [{ action: 'add_dep', eventId: e, sourceTaskId: t, targetTaskId: other }, 'createDependency'],
     [{ action: 'retire_dep', dependencyId: dep, input: { retirementReason: 'obsolete' } }, 'retireDependency'],
-    [{ action: 'auto_layout', eventId: e }, 'updateLayout']
+    [{ action: 'auto_layout', eventId: e }, 'layoutAction']
   ] as const)('supports mutation %j', async (mutation, method) => {
     const { client, mock } = fixture(); mock.getTask!.mockImplementation(async (id: string) => ({ task: { ...task, id }, event: graph }));
     expect(await executeTool(client, 'sagnex_mutate_task', { mutation, idempotencyKey: key })).not.toHaveProperty('isError');

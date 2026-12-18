@@ -19,7 +19,7 @@ afterEach(() => {
 });
 
 describe("Sagnex v11 head nodes & v10->v11 migration", () => {
-  it("upgrades an existing v10 SQLite database in-place to v11 with node_kind='task'", () => {
+  it("upgrades an existing v10 SQLite database in-place through v11 to v12 with node_kind='task'", () => {
     const file = tempDbPath();
     // Build a genuine v10 database (no node_kind column, user_version=10)
     const raw = new Database(file);
@@ -48,7 +48,7 @@ describe("Sagnex v11 head nodes & v10->v11 migration", () => {
 
     const ctx = createDatabase(file);
     try {
-      expect(ctx.raw.pragma("user_version", { simple: true })).toBe(11);
+      expect(ctx.raw.pragma("user_version", { simple: true })).toBe(12);
       const store = new SagnexStore(ctx);
       const t = store.task(tId);
       expect(t.title).toBe("Legacy Task");

@@ -15,7 +15,7 @@ export class SagnexClient {
     if (options?.idempotencyKey !== undefined && !options.idempotencyKey.trim()) throw new Error('Idempotency key must not be empty');
     return this.transport.request(path, { method, body, headers: options?.idempotencyKey === undefined ? undefined : { 'Idempotency-Key': options.idempotencyKey } });
   }
-  health() { return this.read<{ status: 'ok'; service: 'sagnex'; version: 10 }>('/api/health'); }
+  health() { return this.read<{ status: 'ok'; service: 'sagnex'; version: 12 }>('/api/health'); }
   authStatus() { return this.read<AuthStatus>('/api/auth/status'); }
   requestAuthCode(email: string, options?: WriteOptions) { return this.write<{ ok: true; expiresAt: string }>('/api/auth/request-code', 'POST', { email }, options); }
   verifyAuth(email: string, code: string, options?: WriteOptions) { return this.write<AuthStatus>('/api/auth/verify', 'POST', { email, code }, options); }
@@ -28,6 +28,7 @@ export class SagnexClient {
   restoreEvent(eventId: string, input: { expectedRevision?: number } = {}, options?: WriteOptions) { return this.write<C.EventGraph>(`/api/events/${id(eventId)}/restore`, 'POST', input, options); }
   copyEvent(eventId: string, input: C.CopyEventInput, options?: WriteOptions) { return this.write<C.EventGraph>(`/api/events/${id(eventId)}/copy`, 'POST', input, options); }
   planEvent(input: C.PlanEventInput, options?: WriteOptions) { return this.write<C.PlanEventResult>('/api/events/plan', 'POST', input, options); }
+  layoutAction(eventId: string, input: C.LayoutActionInput, options?: WriteOptions) { return this.write<C.LayoutActionResult>(`/api/events/${id(eventId)}/layout/actions`, 'POST', input, options); }
   updateLayout(eventId: string, input: C.UpdateLayoutInput, options?: WriteOptions) { return this.write<void>(`/api/events/${id(eventId)}/layout`, 'PATCH', input, options); }
   exportEvent(eventId: string) { return this.read<C.EventShareBundle>(`/api/events/${id(eventId)}/export`); }
   getTask(taskId: string) { return this.read<C.TaskDetail>(`/api/tasks/${id(taskId)}`); }

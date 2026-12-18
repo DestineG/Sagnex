@@ -395,6 +395,9 @@ export class WebDavService {
     });
   }
   async listAuto(): Promise<WebDavAutoBackupEntry[]> {
+    return (await this.listAutoRaw()).entries;
+  }
+  private async listAutoRaw() {
     const files = await this.properties(this.buildUrl(this.autoPath()), "1");
     const entries = files
       .flatMap(({ name, size, etag }) => {
@@ -412,11 +415,14 @@ export class WebDavService {
           b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id),
       );
     const { tierMap } = summarizeGfsTiers(entries, new Date());
-    return entries.map((entry, i) => ({
-      ...entry,
-      tiers: tierMap.get(entry.id)!,
-      isNewest: i === 0,
-    }));
+    return {
+      hasSelf: files.some((f) => f.name === "" && f.collection),
+      entries: entries.map((entry, i) => ({
+        ...entry,
+        tiers: tierMap.get(entry.id)!,
+        isNewest: i === 0,
+      })),
+    };
   }
   private async verified(name: string) {
     const parsed = parseWebDavAutoFilename(name);
@@ -438,11 +444,6 @@ export class WebDavService {
     } catch {
       throw new WebDavError("快照格式无效");
     }
-  }
-  async restoreAuto(name: string) {
-    return this.exclusive(async () =>
-      this.store.importBackup(await this.downloadAuto(name)),
-    );
   }
   async pushAuto(status: Cloud) {
     return this.exclusive(async () => {
@@ -481,16 +482,17 @@ export class WebDavService {
       );
       status.latestStatus = "succeeded";
       status.pruneStatus = "failed";
-      const entries = await this.listAuto();
+      const { entries, hasSelf } = await this.listAutoRaw();
       if (entries[0]?.name !== name)
         throw new WebDavError("目录缺少最新快照或时钟异常");
       const plan = planGfsRetention(entries, new Date());
       const remaining = new Set(entries);
       try {
-        if (process.env.SAGNEX_WEBDAV_AUTO_PRUNE === "false") {
+        if (process.env.SAGNEX_WEBDAV_AUTO_PRUNE !== "true") {
           status.pruneStatus = "disabled";
           return;
         }
+        if (!hasSelf) throw new WebDavError("目录响应缺少自身条目，已停止清理");
         if (plan.remove.length) {
           for (const entry of plan.keep)
             if (entry.name !== name) await this.verified(entry.name);

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import * as C from '@sagnex/contracts';
-import { SagnexApiError, ResolutionError, resolveEvent, resolveTask, layoutEvent, type SagnexClient } from '@sagnex/sdk';
+import { reflowInput, SagnexApiError, ResolutionError, resolveEvent, resolveTask, type SagnexClient } from '@sagnex/sdk';
 const ref = z.string().trim().min(1).describe('UUID, eight-character ID prefix, or unique title substring');
 const idempotencyKey = z.string().trim().min(1).max(255).describe('Stable caller-supplied action ID; reuse the same key when retrying');
 const key = { idempotencyKey };
@@ -15,7 +15,7 @@ const mutation = z.discriminatedUnion('action', [
   z.object({ action: z.literal('archive'), taskId: ref, input: C.archiveTaskInputSchema.strict().default({ archived: true }) }).strict(),
   z.object({ action: z.literal('add_dep'), eventId: ref, sourceTaskId: ref, targetTaskId: ref, expectedRevision: C.revisionSchema.optional() }).strict(),
   z.object({ action: z.literal('retire_dep'), dependencyId: C.uuidSchema, input: C.retireDependencyInputSchema.strict() }).strict(),
-  z.object({ action: z.literal('auto_layout'), eventId: ref }).strict()
+  z.object({ action: z.literal('auto_layout'), eventId: ref, force:z.boolean().optional() }).strict()
 ]);
 export const toolSchemas = {
   sagnex_brief: C.briefQuerySchema,
@@ -85,7 +85,7 @@ export function createToolHandlers(client: SagnexClient) {
         case 'archive': return client.archiveTask(await taskId(m.taskId), m.input, a);
         case 'add_dep': return client.createDependency(await eventId(m.eventId), C.createDependencyInputSchema.parse({ sourceTaskId: await taskId(m.sourceTaskId), targetTaskId: await taskId(m.targetTaskId), expectedRevision: m.expectedRevision }), a);
         case 'retire_dep': return client.retireDependency(m.dependencyId, m.input, a);
-        case 'auto_layout': { const graph = await client.getEvent(await eventId(m.eventId)); const layout = layoutEvent(graph); if (layout.positions.length) await client.updateLayout(graph.id, layout, a); return { id: graph.id, revision: graph.revision, positions: layout.positions }; }
+        case 'auto_layout': { const graph = await client.getEvent(await eventId(m.eventId)); return client.layoutAction(graph.id,reflowInput(graph, m.force === true),a); }
       }
     },
     sagnex_move_tasks_preview: async a => client.movePreview(C.moveTasksPreviewInputSchema.parse(await resolveMove(a)), a),

@@ -1,5 +1,5 @@
 import type {
-  CommentKind,
+  CommentKind,LayoutActionInput,
   CopyEventInput,
   EventGraph,
   HeadProgress,
@@ -22,7 +22,7 @@ import {
   useEdgesState,
   useNodesState,
   useReactFlow,
-  useViewport,
+  useViewport,useNodesInitialized,getViewportForBounds,
   type Connection,
   type Edge,
   type Node,
@@ -85,8 +85,8 @@ import { TaskInspector } from '../components/editor/TaskInspector';
 import { graphPngBlob } from '../components/GraphSvg';
 import { KindBadge } from '../components/KindBadge';
 import { createMiniMapBounds, expandMiniMapBounds, type WorldBounds } from '../components/canvasMiniMapGeometry';
-import { findFreeTaskPosition, FLOW_NODE_HEIGHT, FLOW_NODE_WIDTH } from '../components/taskNodeGeometry';
-import { computeAutoLayout } from '../layout';
+import { FLOW_NODE_HEIGHT, FLOW_NODE_WIDTH } from '../components/taskNodeGeometry';
+import { CanvasTopics, canvasTopics } from '../components/editor/CanvasTopics';
 
 type TaskNodeData = {
   title: string;
@@ -458,47 +458,104 @@ function Editor({
     return graph.dependencies.filter((edge) => edge.retiredAt == null && visibleIds.has(edge.sourceTaskId) && visibleIds.has(edge.targetTaskId));
   }, [graph.dependencies, visibleTasks]);
 
-  const mappedNodes = useMemo<TaskFlowNode[]>(() => visibleTasks.map((task) => ({
-    id: task.id,
-    type: 'task',
-    position: { x: task.positionX, y: task.positionY },
-    data: {
-      title: task.title,
-      description: task.description,
-      nodeKind: task.nodeKind ?? 'task',
-      headProgress: task.headProgress ?? null,
-      status: task.status,
-      statusChangedAt: task.statusChangedAt,
-      archived: Boolean(graph.archivedAt || task.archivedAt),
-      isFocused: focusedTaskSet.has(task.id)
-    }
-  })), [focusedTaskSet, graph.archivedAt, visibleTasks]);
+  const topics = useMemo(
+    () => canvasTopics(visibleTasks, visibleDependencies, selectedTaskId),
+    [visibleTasks, visibleDependencies, selectedTaskId]
+  );
+  const mappedNodes = useMemo<TaskFlowNode[]>(
+    () =>
+      visibleTasks.map((task) => ({
+        id: task.id,
+        type: 'task',
+        draggable: graph.archivedAt || task.archivedAt ? false : undefined,
+        style: { opacity: topics.focus.size && !topics.focus.has(task.id) ? 0.25 : 1 },
+        position: { x: task.positionX, y: task.positionY },
+        data: {
+          title: task.title,
+          description: task.description,
+          nodeKind: task.nodeKind ?? 'task',
+          headProgress: task.headProgress ?? null,
+          status: task.status,
+          statusChangedAt: task.statusChangedAt,
+          archived: Boolean(graph.archivedAt || task.archivedAt),
+          isFocused: focusedTaskSet.has(task.id)
+        }
+      })),
+    [focusedTaskSet, graph.archivedAt, visibleTasks, topics]
+  );
 
   const mappedEdges = useMemo<Edge[]>(() => {
     const byId = new Map(visibleTasks.map((t) => [t.id, t]));
     return visibleDependencies.map((edge) => {
+      const highlighted = topics.links.has(edge.id);
+      const opacity = topics.focus.size
+        ? highlighted
+          ? 1
+          : 0.25
+        : byId.get(edge.sourceTaskId)?.status === 'completed'
+          ? 0.42
+          : 1;
       const fromHead = byId.get(edge.sourceTaskId)?.nodeKind === 'head';
       return {
         id: edge.id,
         source: edge.sourceTaskId,
         target: edge.targetTaskId,
-        markerEnd: fromHead ? undefined : { type: MarkerType.ArrowClosed },
-        style: fromHead ? { strokeDasharray: '5 4', stroke: '#8494a0', strokeWidth: 1.5 } : undefined,
+        markerEnd: fromHead
+          ? 'topic-dot-' + (highlighted ? 'green' : 'muted')
+          : { type: MarkerType.ArrowClosed, color: highlighted ? 'var(--green)' : '#829087' },
+        style: {
+          opacity,
+          strokeDasharray: fromHead ? '5 4' : undefined,
+          stroke: highlighted ? 'var(--green)' : fromHead ? '#8494a0' : '#829087',
+          strokeWidth: highlighted ? 2.3 : fromHead ? 1.5 : 1.8
+        },
         className: fromHead ? 'edge-head-expand' : undefined,
         animated: false
       };
     });
-  }, [visibleDependencies, visibleTasks]);
+  }, [visibleDependencies, visibleTasks, topics]);
 
   const [nodes, setNodes, onNodesChange] = useNodesState<TaskFlowNode>(mappedNodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>(mappedEdges);
 
   useEffect(() => setNodes(mappedNodes), [mappedNodes, setNodes]);
-  useEffect(() => setNodes((current) => current.map((node) => ({ ...node, selected: node.id === selectedTaskId }))), [mappedNodes, selectedTaskId, setNodes]);
+  useEffect(
+    () => setNodes((current) => current.map((node) => ({ ...node, selected: node.id === selectedTaskId }))),
+    [mappedNodes, selectedTaskId, setNodes]
+  );
   useEffect(() => setEdges(mappedEdges), [mappedEdges, setEdges]);
 
+  const ready = useNodesInitialized();
+  const entered = useRef(false);
   useEffect(() => {
-    if (viewMode !== 'canvas' || !selectedTaskId) {
+    if (viewMode !== 'canvas') {
+      entered.current = false;
+      return;
+    }
+    if (!ready || canvasSize.width <= 1 || canvasSize.height <= 1 || entered.current) return;
+    entered.current = true;
+    if (selectedTaskId && visibleTasks.some((t) => t.id === selectedTaskId)) return;
+    const live = visibleTasks.filter((t) => !t.archivedAt);
+    const xs = live.map((t) => t.positionX),
+      ys = live.map((t) => t.positionY);
+    if (!live.length) return;
+    const x = Math.min(...xs),
+      y = Math.min(...ys);
+    const { zoom: scale } = getViewportForBounds(
+      { x, y, width: Math.max(...xs) - x + FLOW_NODE_WIDTH, height: Math.max(...ys) - y + FLOW_NODE_HEIGHT },
+      canvasSize.width,
+      canvasSize.height,
+      0.01,
+      1.2,
+      0.22
+    );
+    const target = live.find((t) => focusedTaskSet.has(t.id)) ?? live.find((t) => t.status === 'in_progress');
+    if (target && scale < 0.65)
+      void setCenter(target.positionX + FLOW_NODE_WIDTH / 2, target.positionY + FLOW_NODE_HEIGHT / 2, { zoom: 0.88 });
+    else void fitView({ padding: 0.22, maxZoom: 1.2 });
+  }, [ready, viewMode, canvasSize, selectedTaskId, visibleTasks, focusedTaskSet, setCenter, fitView]);
+  useEffect(() => {
+    if (!ready || viewMode !== 'canvas' || !selectedTaskId) {
       centeredTaskId.current = null;
       return;
     }
@@ -509,7 +566,7 @@ function Editor({
       zoom: Math.min(1.2, Math.max(0.9, viewport.zoom)),
       duration: 250
     });
-  }, [selectedTaskId, setCenter, viewMode, viewport.zoom, visibleTasks]);
+  }, [ready, selectedTaskId, setCenter, viewMode, viewport.zoom, visibleTasks]);
 
   useLayoutEffect(() => {
     const element = flowCanvasRef.current;
@@ -535,23 +592,7 @@ function Editor({
 
   const createTask = useMutation({
     mutationFn: ({ value, sourceTaskId }: { value: { title: string; description: string; nodeKind?: TaskNodeKind }; sourceTaskId: string | null }) => {
-      const visibleBounds = {
-        x: -viewport.x / viewport.zoom,
-        y: -viewport.y / viewport.zoom,
-        width: Math.max(600, canvasSize.width / viewport.zoom),
-        height: Math.max(400, canvasSize.height / viewport.zoom)
-      };
-      const sourceNode = sourceTaskId ? nodes.find((node) => node.id === sourceTaskId) : undefined;
-      if (sourceTaskId && !sourceNode) throw new Error('选中的任务不存在');
-      const preferredCenter = sourceNode
-        ? { x: sourceNode.position.x + FLOW_NODE_WIDTH * 1.5 + 90, y: sourceNode.position.y + FLOW_NODE_HEIGHT / 2 }
-        : { x: visibleBounds.x + visibleBounds.width / 2, y: visibleBounds.y + visibleBounds.height / 2 };
-      const position = findFreeTaskPosition(
-        preferredCenter,
-        nodes,
-        sourceTaskId ? undefined : visibleBounds
-      );
-      const input = { ...value, positionX: position.x, positionY: position.y, expectedRevision: graph.revision };
+      const input = { ...value, expectedRevision: graph.revision };
       return sourceTaskId
         ? api.createSuccessorTask(sourceTaskId, input).then((result) => result.task)
         : api.createTask(graph.id, input);
@@ -729,39 +770,76 @@ function Editor({
     }
   }
 
-  async function saveLayout(nextNodes: TaskFlowNode[]) {
-    const queryKey = ['event', graph.id] as const;
-    const previous = queryClient.getQueryData<EventGraph>(queryKey);
-    const positions = new Map(nextNodes.map((node) => [node.id, node.position]));
-    queryClient.setQueryData<EventGraph>(queryKey, (current) => current ? {
-      ...current,
-      tasks: current.tasks.map((task) => {
-        const position = positions.get(task.id);
-        return position ? { ...task, positionX: position.x, positionY: position.y } : task;
-      })
-    } : current);
+  const [undo, setUndo] = useState<LayoutActionInput | null>(null);
+  const [savingLayout, setSavingLayout] = useState(false);
+  const locked = useRef(false);
+  useEffect(() => {
+    if (!undo) return;
+    const timeout = window.setTimeout(() => setUndo(null), 5000);
+    return () => window.clearTimeout(timeout);
+  }, [undo]);
+
+  async function applyLayout(input: LayoutActionInput) {
+    if (locked.current) return;
+    locked.current = true;
+    setSavingLayout(true);
+    setError('');
+    setUndo(null);
+    const key = ['event', graph.id];
+    const before = graph.tasks
+      .filter((t) => !t.archivedAt)
+      .map((t) => ({ taskId: t.id, x: t.positionX, y: t.positionY }));
     try {
-      await api.updateLayout(graph.id, {
-        positions: nextNodes.map((node) => ({ taskId: node.id, x: node.position.x, y: node.position.y }))
+      await queryClient.cancelQueries({ queryKey: key });
+      const result = await api.layoutAction(graph.id, input);
+      const byId = new Map(result.positions.map((p) => [p.taskId, p]));
+      queryClient.setQueryData<EventGraph>(key, (current) => {
+        if (!current || current.epoch !== result.epoch || (current.layoutRevision ?? 0) > result.layoutRevision)
+          return current;
+        return {
+          ...current,
+          layoutRevision: result.layoutRevision,
+          layoutMode: result.layoutMode,
+          tasks: current.tasks.map((task) => {
+            const p = byId.get(task.id);
+            return p ? { ...task, positionX: p.x, positionY: p.y } : task;
+          })
+        };
       });
+      const applied = queryClient.getQueryData<EventGraph>(key);
+      if (applied?.epoch !== result.epoch || applied?.layoutRevision !== result.layoutRevision) return;
+      if (input.intent === 'reflow' && !result.skipped) {
+        setUndo({
+          intent: 'restore',
+          positions: before,
+          expectedLayoutRevision: result.layoutRevision,
+          epoch: result.epoch
+        });
+      }
+      if (input.intent !== 'drag')
+        requestAnimationFrame(() => void fitView({ padding: 0.22, maxZoom: 1.2, duration: 250 }));
+      void queryClient.invalidateQueries({ queryKey: ['events'] });
     } catch (cause) {
-      queryClient.setQueryData(queryKey, previous);
-      throw cause;
+      if (queryClient.getQueryData(key) === graph) setNodes(mappedNodes);
+      setError(
+        cause instanceof ApiError && cause.status === 409
+          ? '布局已被其他操作更新，已刷新画布，请重新确认。'
+          : cause instanceof Error
+            ? cause.message
+            : '布局保存失败'
+      );
+      await queryClient.invalidateQueries({ queryKey: key });
+    } finally {
+      locked.current = false;
+      setSavingLayout(false);
     }
   }
-
-  function autoLayout() {
-    const positions = computeAutoLayout(
-      nodes.map((node) => node.id),
-      edges.map((edge) => [edge.source, edge.target] as const)
-    );
-    const next = nodes.map((node) => {
-      const position = positions.get(node.id);
-      return position ? { ...node, position } : node;
-    });
-    setNodes(next);
-    void saveLayout(next).then(refresh).then(() => fitView({ padding: 0.25, duration: 300, maxZoom: 1.2 })).catch((cause: Error) => setError(cause.message));
-  }
+  const layoutVersion = { expectedLayoutRevision: graph.layoutRevision!, epoch: graph.epoch! };
+  const dragStart = useRef<{
+    version: typeof layoutVersion;
+    zoom: number;
+    positions: Map<string, { x: number; y: number }>;
+  } | null>(null);
 
   async function exportCanvas() {
     setExporting(true);
@@ -815,13 +893,13 @@ function Editor({
             </>
           )}
           {viewMode === 'canvas' && !graph.archivedAt && (
-            <button className="button" type="button" onClick={autoLayout}>
-              <LayoutTemplate />自动布局
-            </button>
+            graph.layoutMode==='manual'?<div className="layout-status manual">已固定手工位置 ·
+              <button type="button" className="button" disabled={savingLayout} onClick={()=>void applyLayout({...layoutVersion,intent:'reflow',force:true})}><LayoutTemplate />重新排版</button>
+            </div>:<span className="layout-status" title="结构变化自动整理；拖动卡片可固定手工位置">自动排版中</span>
           )}
           {viewMode === 'canvas' && (
             <button className="button" type="button" onClick={() => void fitView({ padding: 0.25, duration: 250, maxZoom: 1.2 })}>
-              <Maximize2 />适配视图
+              <Maximize2 />查看全图
             </button>
           )}
         </div>
@@ -902,6 +980,7 @@ function Editor({
 
       <div className="editor-body">
         <div className="flow-column">
+          {undo && undo.epoch===graph.epoch && undo.expectedLayoutRevision===graph.layoutRevision && <div className="layout-undo" role="status">已恢复自动排版 · <button type="button" onClick={()=>void applyLayout(undo)}>撤销</button></div>}
           {error && (
             <div className="canvas-error">
               <span>{error}</span>
@@ -919,7 +998,18 @@ function Editor({
                 onEdgesChange={onEdgesChange}
                 onNodeClick={(event, node) => { (event.currentTarget as HTMLElement).focus(); setSearchParams({ task: node.id }); }}
                 onPaneClick={() => setSearchParams({})}
-                onNodeDragStop={(_event, node) => void saveLayout([{ ...node } as TaskFlowNode]).catch((cause: Error) => setError(cause.message))}
+                nodeDragThreshold={4}
+                onNodeDragStart={()=>{dragStart.current={version:layoutVersion,zoom:viewport.zoom,positions:new Map(nodes.map(n=>[n.id,n.position]))}}}
+                onNodeDragStop={(_event,node,moved)=>{
+                  const start=dragStart.current;
+                  dragStart.current=null;
+                  const origin=start?.positions.get(node.id);
+                  if(!origin||!start||Math.hypot(node.position.x-origin.x,node.position.y-origin.y)*start.zoom<=4){
+                    setNodes(mappedNodes);return;
+                  }
+                  const positions=(moved.length?moved:[node]).map(n=>({taskId:n.id,x:n.position.x,y:n.position.y}));
+                  void applyLayout({...start.version,intent:'drag',positions});
+                }}
                 onConnect={(connection) => createDependency.mutate(connection)}
                 onEdgesDelete={(removed) => removed.forEach((edge) => retireDependency.mutate(edge.id))}
                 onBeforeDelete={async ({ nodes: pendingNodes }) => {
@@ -932,16 +1022,15 @@ function Editor({
                   if (target && !target.archivedAt) requestTaskArchive(target);
                   return false;
                 }}
-                nodesDraggable={!graph.archivedAt}
+                nodesDraggable={!graph.archivedAt&&!savingLayout}
                 nodesConnectable={!graph.archivedAt}
                 edgesFocusable={!graph.archivedAt}
                 deleteKeyCode={graph.archivedAt ? null : ['Backspace', 'Delete']}
-                fitView
-                fitViewOptions={{ padding: 0.22, maxZoom: 1.2 }}
-                minZoom={0.25}
+                minZoom={0.15}
                 maxZoom={1.6}
                 proOptions={{ hideAttribution: true }}
               >
+                <CanvasTopics model={topics} nodes={nodes} viewport={viewport} />
                 <Background gap={20} size={1} />
                 <Controls showInteractive={false} />
                 <CanvasMiniMap key={graph.id} nodes={nodes} edges={edges} canvasWidth={canvasSize.width} canvasHeight={canvasSize.height} />

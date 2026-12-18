@@ -256,10 +256,22 @@ describe("WebDAV backup API", () => {
     }
     expect(await deleting).toBe(204);
   });
-  it.each(["ok", "checksum", "412", "truncated", "jianguoyun", "missing-etag"])(
+  it.each([
+    "ok",
+    "checksum",
+    "412",
+    "truncated",
+    "jianguoyun",
+    "missing-etag",
+    "missing-self",
+    "default",
+  ])(
     "verifies isolated rolling backups and conditional pruning %s",
     async (mode) => {
-      vi.stubEnv("SAGNEX_WEBDAV_AUTO_PRUNE", "true");
+      vi.stubEnv(
+        "SAGNEX_WEBDAV_AUTO_PRUNE",
+        mode === "default" ? undefined : "true",
+      );
       const directory = mkdtempSync(join(tmpdir(), "sag-cloud-"));
       const old = buildWebDavAutoFilename(
         "2001-01-01T00:00:00.000Z",
@@ -301,6 +313,12 @@ describe("WebDAV backup API", () => {
                 { status: 207 },
               );
             expect(path).toBe(auto);
+            const self =
+              mode === "missing-self"
+                ? ""
+                : "<response><href>" +
+                  href(path) +
+                  "/</href><propstat><status>HTTP/1.1 200 OK</status><prop><resourcetype><collection/></resourcetype></prop></propstat></response>";
             const rows = [...files]
               .filter(
                 ([key]) =>
@@ -319,7 +337,7 @@ describe("WebDAV backup API", () => {
                     "</getcontentlength></prop></propstat></response>",
               );
             return new Response(
-              "<multistatus>" + rows.join("") + "</multistatus>",
+              "<multistatus>" + self + rows.join("") + "</multistatus>",
               { status: 207 },
             );
           }
@@ -360,6 +378,12 @@ describe("WebDAV backup API", () => {
           expect(files.size).toBe(3);
           return;
         }
+        if (mode === "default") {
+          expect(result.pruneStatus).toBe("disabled");
+          expect(files.has(auto + "/" + old)).toBe(true);
+          return;
+        }
+        if (mode === "missing-self") expect(result.error).toContain("自身条目");
         if (mode !== "ok" && mode !== "jianguoyun") {
           if (mode === "missing-etag")
             expect(result.error).toContain("强 ETag");
@@ -384,11 +408,30 @@ describe("WebDAV backup API", () => {
         expect((await app.inject({ method: "DELETE", url })).statusCode).toBe(
           404,
         );
-        const restored = await app.inject({
-          method: "POST",
-          url: url + "/restore",
-        });
+        const restore = () =>
+          app.inject({
+            method: "POST",
+            url: url + "/restore",
+            headers: { "idempotency-key": "restore-once" },
+          });
+        const restored = await restore();
         expect(existsSync(restored.json().backupPath)).toBe(true);
+        const event = await app.inject({
+          method: "POST",
+          url: "/api/events",
+          payload: { title: "after restore" },
+        });
+        expect(event.statusCode).toBe(201);
+        files.delete(auto + "/" + entries[0].name);
+        expect((await restore()).json()).toEqual(restored.json());
+        expect(
+          (
+            await app.inject({
+              method: "GET",
+              url: "/api/events/" + event.json().id,
+            })
+          ).statusCode,
+        ).toBe(200);
       } finally {
         await app.close();
         rmSync(directory, { recursive: true, force: true });

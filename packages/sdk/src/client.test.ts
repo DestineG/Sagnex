@@ -1,3 +1,4 @@
+import { layoutEvent, reflowInput } from './layout.js';
 import { describe, it, expect, vi } from 'vitest';
 import { SagnexClient } from './client.js';
 import { FetchTransport, SagnexApiError, type Transport } from './transport.js';
@@ -16,6 +17,7 @@ describe('frozen routes', () => {
   const writes: [string, string, (c: SagnexClient) => Promise<unknown>][] = [
     ['POST', '/api/events', c => c.createEvent(input, key)], ['PATCH', '/api/events/e', c => c.updateEvent('e', { summary: 'done', expectedRevision: 2 }, key)],
     ['POST', '/api/events/e/archive', c => c.archiveEvent('e', {}, key)], ['POST', '/api/events/e/restore', c => c.restoreEvent('e', {}, key)], ['POST', '/api/events/e/copy', c => c.copyEvent('e', { ...input, mode: 'deep' }, key)],
+    ['POST','/api/events/e/layout/actions',c=>c.layoutAction('e',{intent:'reflow',expectedLayoutRevision:1,epoch:'epoch'},key)],
     ['POST', '/api/events/plan', c => c.planEvent(input, key)], ['PATCH', '/api/events/e/layout', c => c.updateLayout('e', { positions: [] }, key)],
     ['POST', '/api/events/e/tasks', c => c.createTask('e', input, key)], ['POST', '/api/tasks/t/successors', c => c.createSuccessor('t', input, key)], ['PATCH', '/api/tasks/t', c => c.updateTask('t', input, key)],
     ['POST', '/api/tasks/t/archive', c => c.archiveTask('t', { archived: false }, key)], ['POST', '/api/tasks/t/transition', c => c.transitionTask('t', { toStatus: 'completed' }, key)],
@@ -54,4 +56,11 @@ describe('fetch transport', () => {
     const t = new FetchTransport('', { fetch }); expect(await t.request('/empty')).toBeUndefined();
     await expect(t.request('/bad')).rejects.toBeInstanceOf(SagnexApiError);
   });
+});
+
+it('separates local previews from protected reflow actions', () => {
+  const graph = { tasks: [], dependencies: [], epoch: crypto.randomUUID(), layoutRevision: 3 };
+  expect(layoutEvent(graph)).toEqual({ positions: [] });
+  expect(reflowInput(graph)).toEqual({ intent: 'reflow', force: false, epoch: graph.epoch, expectedLayoutRevision: 3 });
+  expect(() => reflowInput({})).toThrow();
 });

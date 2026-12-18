@@ -15,9 +15,10 @@ it("keeps the local snapshot and records a failed WebDAV sync", async () => {
     endpoint: "https://example.invalid",
     username: "test",
     remotePath: "Sagnex",
+    credentialSource: "memory",
     passwordSet: true,
   });
-  vi.spyOn(webdav, "pushLatest").mockRejectedValue(new Error("offline"));
+  vi.spyOn(webdav, "pushAuto").mockRejectedValue(new Error("offline"));
   const scheduler = new BackupScheduler(context, directory, webdav, false);
   try {
     const status = await scheduler.run();
@@ -64,6 +65,39 @@ it("takes an online snapshot, retains GFS buckets and releases the timer", async
     await scheduled.close();
     await vi.advanceTimersByTimeAsync(3600000);
     expect(run).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+    await scheduler.close();
+    context.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("catches up at startup, publishes atomically and reports missing credentials live", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "sagnex-start-")),
+    context = createDatabase(":memory:"),
+    dav = new WebDavService(context, new SagnexStore(context));
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "setInterval", "clearTimeout", "clearInterval"],
+  });
+  const scheduler = new BackupScheduler(context, directory, dav, true);
+  try {
+    const backup = vi.spyOn(context.raw, "backup");
+    dav.saveConfig({
+      endpoint: "https://example.invalid",
+      username: "u",
+      remotePath: "test",
+    });
+    expect(scheduler.status().webdav?.state).toBe("paused_no_password");
+    vi.advanceTimersByTime(20000);
+    expect(backup).toHaveBeenCalledWith(
+      expect.stringMatching(/\.sqlite\.tmp$/),
+    );
+    expect(scheduler.run()).toBe(scheduler.run());
+    await scheduler.run();
+    expect(readdirSync(directory).some((x) => x.endsWith(".tmp"))).toBe(false);
+    await scheduler.close();
+    expect(vi.getTimerCount()).toBe(0);
   } finally {
     vi.useRealTimers();
     await scheduler.close();

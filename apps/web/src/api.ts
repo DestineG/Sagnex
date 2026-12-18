@@ -1,7 +1,7 @@
 import type {
   ApiErrorCode,
   ArchiveTaskInput,
-  AutoBackupStatus,
+  AutoBackupStatus, WebDavAutoBackupEntry,
   BackupEnvelope,
   BatchCreateCommentsInput,
   BriefQuery,
@@ -87,6 +87,7 @@ export interface WebDavConfig {
   username: string;
   remotePath: string;
   passwordSet: boolean;
+  credentialSource: 'secret'|'env'|'memory'|'none';
 }
 
 export interface WebDavBackupEntry {
@@ -225,6 +226,9 @@ export const api = {
   testWebDav: () => request<{ ok: true }>('/api/webdav/test', { method: 'POST' }),
   pushLatestWebDav: () => request<WebDavBackupEntry>('/api/webdav/backups/latest', { method: 'POST' }),
   createNamedWebDav: (name: string) => request<WebDavBackupEntry>('/api/webdav/backups/named', { method: 'POST', ...json({ name }) }),
+  listWebDavAutoBackups: () => request<WebDavAutoBackupEntry[]>('/api/webdav/auto-backups'),
+  downloadWebDavAutoBackup: (name:string) => request<BackupEnvelope>('/api/webdav/auto-backups/'+encodeURIComponent(name)),
+  restoreWebDavAutoBackup: (name:string) => request<{backupPath:string|null}>('/api/webdav/auto-backups/'+encodeURIComponent(name)+'/restore',{method:'POST'}),
   listWebDavBackups: () => request<WebDavBackupEntry[]>('/api/webdav/backups'),
   downloadWebDavBackup: (name: string) => request<BackupEnvelope>(`/api/webdav/backups/${encodeURIComponent(name)}`),
   restoreWebDavBackup: (name: string) => request<{ backupPath: string | null }>(`/api/webdav/backups/${encodeURIComponent(name)}/restore`, { method: 'POST' }),

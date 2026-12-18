@@ -37,7 +37,11 @@ export function createApp(
     auth?: AuthOptions;
   } = {},
 ) {
-  const app = Fastify({ logger: false, bodyLimit: 25 * 1024 * 1024 });
+  const app = Fastify({
+    routerOptions: { maxParamLength: 180 },
+    logger: false,
+    bodyLimit: 25 * 1024 * 1024,
+  });
   const store = new SagnexStore(context, {
     backupDirectory: options.backupDirectory,
   });
@@ -473,15 +477,15 @@ export function createApp(
   }));
 
   app.get("/api/webdav/config", async () => webdav.getConfig());
-  mutation("PUT", "/api/webdav/config", 200, (request) =>
+  app.put("/api/webdav/config", async (request) =>
     webdav.saveConfig(webDavConfigSchema.parse(request.body)),
   );
   preparedMutation("POST", "/api/webdav/test", 200, async () => {
-    await webdav.test();
+    await webdav.exclusive(() => webdav.test());
     return () => ({ ok: true });
   });
   preparedMutation("POST", "/api/webdav/backups/latest", 200, async () => {
-    const result = await webdav.pushLatest();
+    const result = await webdav.exclusive(() => webdav.pushLatest());
     return () => result;
   });
   preparedMutation(
@@ -492,9 +496,18 @@ export function createApp(
       const input = z
         .object({ name: z.string().trim().min(1).max(80) })
         .parse(request.body);
-      const result = await webdav.createNamed(input.name);
+      const result = await webdav.exclusive(() =>
+        webdav.createNamed(input.name),
+      );
       return () => result;
     },
+  );
+  app.get("/api/webdav/auto-backups", async () => webdav.listAuto());
+  app.get("/api/webdav/auto-backups/:name", async (request) =>
+    webdav.downloadAuto(backupNameParamsSchema.parse(request.params).name),
+  );
+  app.post("/api/webdav/auto-backups/:name/restore", async (request) =>
+    webdav.restoreAuto(backupNameParamsSchema.parse(request.params).name),
   );
   app.get("/api/webdav/backups", async () => webdav.list());
   app.get("/api/webdav/backups/:name", async (request) =>
@@ -505,8 +518,8 @@ export function createApp(
     "/api/webdav/backups/:name/restore",
     200,
     async (request) => {
-      const backup = await webdav.download(
-        backupNameParamsSchema.parse(request.params).name,
+      const backup = await webdav.exclusive(() =>
+        webdav.download(backupNameParamsSchema.parse(request.params).name),
       );
       return () => store.importBackup(backup);
     },
@@ -516,7 +529,9 @@ export function createApp(
     "/api/webdav/backups/:name",
     204,
     async (request) => {
-      await webdav.delete(backupNameParamsSchema.parse(request.params).name);
+      await webdav.exclusive(() =>
+        webdav.delete(backupNameParamsSchema.parse(request.params).name),
+      );
       return () => null;
     },
   );

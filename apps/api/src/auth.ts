@@ -66,6 +66,7 @@ export function readBearerToken(header: string | string[] | undefined): {
 
 const DESTRUCTIVE_ROUTE_TEMPLATES = new Set([
   "POST /api/backups/import",
+  "POST /api/webdav/auto-backups/:name/restore",
   "POST /api/webdav/backups/:name/restore",
   "PUT /api/webdav/config",
   "DELETE /api/webdav/backups/:name",
@@ -103,7 +104,7 @@ const matchesDestructivePathname = (
     return true;
   if (
     normalizedMethod === "POST" &&
-    /^\/api\/webdav\/backups\/[^/]+\/restore$/.test(pathname)
+    /^\/api\/webdav\/(?:auto-)?backups\/[^/]+\/restore$/.test(pathname)
   )
     return true;
   if (normalizedMethod === "PUT" && pathname === "/api/webdav/config")

@@ -10,7 +10,23 @@ export const reviewDigestResponseSchema = z.object({ ...window, ...references, c
 export const timelineResponseSchema = z.object({ ...window, ...references, events: z.array(eventSummarySchema), comments: z.array(commentSchema), stateChanges: z.array(stateChangeSchema), moves: z.array(taskMoveSchema), relations: z.array(hydratedEventRelationSchema) });
 export const searchResponseSchema = z.object({ ...references, query: z.string(), events: z.array(eventSummarySchema), tasks: z.array(taskSchema), comments: z.array(commentSchema), cursor: z.string().nullable() });
 export const eventListResponseSchema = z.object({ events: z.array(eventSummarySchema), cursor: z.string().nullable() });
-export const autoBackupStatusSchema = z.object({ lastLocalBackupAt: z.string().nullable(), localFileCount: z.number().int().nonnegative(), retention: z.object({ daily: z.number().int().nonnegative(), weekly: z.number().int().nonnegative(), monthly: z.number().int().nonnegative() }), lastWebDavSync: z.object({ at: z.string(), status: z.enum(['succeeded', 'failed']), error: z.string().nullable() }).nullable() });
+const count = z.number().int().nonnegative();
+const tiers = z.object({daily: count, weekly: count, monthly: count});
+const progress = z.object({lastAttemptAt:z.string().nullable(), lastSuccessAt:z.string().nullable(), uniqueCount:count, tiers});
+export const webDavAutoBackupEntrySchema = z.object({
+ name:z.string(), id:z.string().uuid(), createdAt:z.string().datetime(), sha256:z.string().regex(/^[a-f0-9]{64}$/),
+ size:count.nullable(), etag:z.string().nullable(), tiers:z.array(z.enum(['daily','weekly','monthly'])), isNewest:z.boolean()
+});
+export type WebDavAutoBackupEntry = z.infer<typeof webDavAutoBackupEntrySchema>;
+export const autoBackupStatusSchema = z.object({
+ local:progress.extend({corruptCount:count, intervalHours:z.number().positive()}).optional(),
+ webdav:progress.extend({
+ state:z.enum(['unconfigured','paused_no_password','running','succeeded','partial','failed']),
+ credentialSource:z.enum(['secret','env','memory','none']),
+ latestStatus:z.enum(['succeeded','failed','skipped']).nullable(),
+ pruneStatus:z.enum(['succeeded','failed','skipped','disabled']).nullable(),
+ error:z.string().nullable(), instanceId:z.string()
+ }).optional(), lastLocalBackupAt: z.string().nullable(), localFileCount: z.number().int().nonnegative(), retention: z.object({ daily: z.number().int().nonnegative(), weekly: z.number().int().nonnegative(), monthly: z.number().int().nonnegative() }), lastWebDavSync: z.object({ at: z.string(), status: z.enum(['succeeded', 'failed']), error: z.string().nullable() }).nullable() });
 export type FocusEventGroup = z.infer<typeof focusEventGroupSchema>;
 export type FocusWorkspace = z.infer<typeof focusWorkspaceSchema>;
 export type BriefResponse = z.infer<typeof briefResponseSchema>;

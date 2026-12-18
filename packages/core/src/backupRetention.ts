@@ -26,3 +26,29 @@ export function planGfsRetention<T extends BackupSnapshot>(snapshots: readonly T
   }
   return { keep: sorted.filter(s => kept.has(s.id)), remove: sorted.filter(s => !kept.has(s.id)), tiers };
 }
+
+const autoPattern = /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)(\d{3})Z-([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})-([a-f0-9]{64})\.sagnex\.json$/;
+export function buildWebDavAutoFilename(createdAt:string | Date,id:string,sha256:string) {
+  const iso = new Date(createdAt).toISOString();
+  const name = iso.replace(/[-:.]/g,'')+'-'+id+'-'+sha256+'.sagnex.json';
+  if ((typeof createdAt === 'string' && iso !== createdAt) || !autoPattern.test(name)) throw new Error('Invalid snapshot metadata');
+  return name;
+}
+export function parseWebDavAutoFilename(name:string) {
+  const match = autoPattern.exec(name);
+  if (!match) return null;
+  const [,y,m,d,h,min,s,ms,id,sha256] = match;
+  const createdAt = y+'-'+m+'-'+d+'T'+h+':'+min+':'+s+'.'+ms+'Z';
+  if (!Number.isFinite(Date.parse(createdAt)) || new Date(createdAt).toISOString() !== createdAt) return null;
+  return {createdAt,id:id!,sha256:sha256!};
+}
+export function summarizeGfsTiers(snapshots:readonly BackupSnapshot[],now:string|Date,policy:GfsPolicy=defaultGfsPolicy) {
+  const plan = planGfsRetention(snapshots,now,policy);
+  const tierMap = new Map<string,(keyof GfsPolicy)[]>(snapshots.map(s=>[s.id,[]]));
+  const tiers = {daily:0,weekly:0,monthly:0};
+  for(const tier of ['daily','weekly','monthly'] as const){
+    tiers[tier]=plan.tiers[tier].length;
+    for(const item of plan.tiers[tier]) tierMap.get(item.id)!.push(tier);
+  }
+  return {uniqueCount:plan.keep.length,tiers,tierMap};
+}

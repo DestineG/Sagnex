@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query';
 import { Compass, Crosshair, History, LogOut, Settings } from 'lucide-react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { api } from '../api';
@@ -10,6 +11,8 @@ const links = [
 ];
 
 export function Shell() {
+  const state = useQuery({queryKey:['auto-backup-status'],queryFn:api.getAutoBackupStatus,staleTime:300000,retry:false}).data?.webdav?.state;
+  const reminder = state === 'failed' ? '云端备份失败' : state === 'paused_no_password' ? '云端备份暂停，请补填密码' : null;
   const navigate = useNavigate();
   const location = useLocation();
   async function logout() {
@@ -33,6 +36,7 @@ export function Shell() {
           >
             <Icon />
             <span>{label}</span>
+            {to === '/settings' && reminder && <i className="backup-reminder" role="status" aria-label={reminder} title={reminder} />}
           </NavLink>
         ))}
       </nav>

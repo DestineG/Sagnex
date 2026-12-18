@@ -1671,3 +1671,19 @@ fieldset.field { padding: 0; border: 0; }
   .unfocused-drawer,
   .inline-retry-banner { margin-left: 18px; margin-right: 18px; }
 }
+
+.engine-card { display:grid; align-content:start; gap:9px; padding:16px; border:1px solid var(--line); border-radius:12px; background:var(--surface,white); font-size:13px; }
+.engine-card h3 { display:flex; align-items:center; gap:8px; font-size:14px; }
+.engine-card h3::before,.backup-reminder { content:""; width:8px; height:8px; border-radius:50%; background:#98a2ad; flex:none; }
+.engine-card[data-state=succeeded] h3::before { background:#25865d; }
+.engine-card[data-state=failed] h3::before { background:#c03935; }
+.engine-card[data-state=paused_no_password] h3::before,.engine-card[data-state=partial] h3::before,.backup-reminder { background:#d89530; }
+.backup-reminder { width:6px; height:6px; }
+.engine-card strong { margin-right:10px; font-size:18px; }
+.engine-card span,.engine-card small { color:var(--muted); }
+.engine-warning { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px; color:#87520d; background:#fff4d8; border-radius:8px; overflow-wrap:anywhere; }
+.engine-card[data-state=failed] .engine-warning { color:#a02c28; background:#fff0ef; }
+.tier-chip { display:inline-block; margin-right:5px; background:#e6f5ed; color:#176b4b; border-radius:5px; padding:2px 6px; }
+.engine-warning .button { flex: none; white-space: nowrap; }
+.tier-chip.newest { background: #e5efff; color: #224f98; }
+.engine-card { min-width: 0; }

@@ -119,3 +119,12 @@ SAGNEX_SMTP_FROM=owner@example.com
 ## 开发验证
 
 `pnpm dev`、`pnpm test`、`pnpm build` 只用于源码开发和自动化验证，不属于部署启动方式。
+
+## Companion Tools
+
+Sagnex 作为长期人生与项目规划的权威主存（Main Memory + Focus L2），可与以下独立仓库配合使用（均打有 GitHub Topic `sagnex-suite`，互不合仓、无 Submodule 强绑定）：
+
+- **[Slip（轻笺）](https://github.com/DestineG/Slip)**：100% 独立解耦的 Windows 桌面极简工作记忆便签（L1 Scratchpad，Rust `slip-core` + Tauri v2 + 通用 `@slip/mcp`），日常专注手写执行清单，零业务侵入。
+- **[skills（Agent 技能与桥接层）](https://github.com/DestineG/skills)**：
+  - [`sagnex/`](https://github.com/DestineG/skills/tree/main/sagnex)：面向 AI Agent 的 Sagnex CLI / MCP 操作技能（规划、Focus 工作集、推进、复盘与硬护栏）。
+  - [`sagnex-slip-bridge/`](https://github.com/DestineG/skills/tree/main/sagnex-slip-bridge)：以 AI Agent 为唯一桥梁的外部桥接技能与私有账本，负责把 Sagnex Focus 拉取到 Slip「今日」以及将日常勾选/备注安全回写 Sagnex。

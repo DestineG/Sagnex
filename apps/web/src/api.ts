@@ -157,8 +157,8 @@ export const api = {
 
   // Focus (L2 Working Set)
   getFocus: () => request<FocusWorkspace>('/api/focus'),
-  setFocus: (input: SetFocusInput) => request<{ workspace: FocusWorkspace; changed: boolean }>('/api/focus', { method: 'PUT', ...json(input) }),
-  removeFocus: (input: RemoveFocusInput) => request<{ workspace: FocusWorkspace; removedCount: number }>('/api/focus/remove', { method: 'POST', ...json(input) }),
+  setFocus: (input: SetFocusInput, idempotencyKey?: string) => request<{ workspace: FocusWorkspace; changed: boolean }>('/api/focus', { method: 'PUT', ...json(input), headers: idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined }),
+  removeFocus: (input: RemoveFocusInput, idempotencyKey?: string) => request<{ workspace: FocusWorkspace; removedCount: number }>('/api/focus/remove', { method: 'POST', ...json(input), headers: idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined }),
 
   // Events
   listEvents: (query?: ListEventsQuery) => request<EventListResponse>(`/api/events${buildQuery(query as Record<string, string | number | boolean | undefined>)}`),
@@ -178,17 +178,17 @@ export const api = {
 
   // Tasks & Lossless Move
   createTask: (eventId: string, input: CreateTaskInput) => request<Task>(`/api/events/${eventId}/tasks`, { method: 'POST', ...json(input) }),
-  createSuccessorTask: (sourceTaskId: string, input: CreateTaskInput) => request<{ task: Task; dependency: Dependency }>(`/api/tasks/${sourceTaskId}/successors`, { method: 'POST', ...json(input) }),
+  createSuccessorTask: (sourceTaskId: string, input: CreateTaskInput, idempotencyKey?: string) => request<{ task: Task; dependency: Dependency }>(`/api/tasks/${sourceTaskId}/successors`, { method: 'POST', ...json(input), headers: idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined }),
   getTask: (taskId: string) => request<TaskDetail>(`/api/tasks/${taskId}`),
   updateTask: (taskId: string, input: UpdateTaskInput) => request<Task>(`/api/tasks/${taskId}`, { method: 'PATCH', ...json(input) }),
-  archiveTask: (taskId: string, input: ArchiveTaskInput = { archived: true }) => request<Task>(`/api/tasks/${taskId}/archive`, { method: 'POST', ...json(input) }),
-  transitionTask: (taskId: string, input: TransitionTaskInput) => request<TransitionTaskResult>(`/api/tasks/${taskId}/transition`, { method: 'POST', ...json(input) }),
+  archiveTask: (taskId: string, input: ArchiveTaskInput = { archived: true }, idempotencyKey?: string) => request<Task>(`/api/tasks/${taskId}/archive`, { method: 'POST', ...json(input), headers: idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined }),
+  transitionTask: (taskId: string, input: TransitionTaskInput, idempotencyKey?: string) => request<TransitionTaskResult>(`/api/tasks/${taskId}/transition`, { method: 'POST', ...json(input), headers: idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined }),
   getTaskHistory: (taskId: string) => request<StateChange[]>(`/api/tasks/${taskId}/history`),
   previewMoveTasks: (input: MoveTasksPreviewInput) => request<MoveTasksPreviewResult>('/api/tasks/move/preview', { method: 'POST', ...json(input) }),
   applyMoveTasks: (input: MoveTasksApplyInput) => request<MoveTasksApplyResult>('/api/tasks/move/apply', { method: 'POST', ...json(input) }),
 
   // Dependencies
-  createDependency: (eventId: string, input: CreateDependencyInput) => request<Dependency>(`/api/events/${eventId}/dependencies`, { method: 'POST', ...json(input) }),
+  createDependency: (eventId: string, input: CreateDependencyInput, idempotencyKey?: string) => request<Dependency>(`/api/events/${eventId}/dependencies`, { method: 'POST', ...json(input), headers: idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined }),
   retireDependency: (id: string, input: RetireDependencyInput) => request<Dependency>(`/api/dependencies/${id}/retire`, { method: 'POST', ...json(input) }),
   deleteDependency: (id: string, input?: { retirementReason?: string; expectedRevision?: number }) =>
     request<Dependency>(`/api/dependencies/${id}`, { method: 'DELETE', ...(input ? json(input) : {}) }),

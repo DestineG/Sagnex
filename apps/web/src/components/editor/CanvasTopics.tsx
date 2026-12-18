@@ -93,13 +93,8 @@ export function CanvasTopics({
                 width={width}
                 height={height}
                 rx={14}
-                strokeDasharray="4 4"
                 fill="rgba(107, 125, 140, 0.045)"
-                stroke="rgba(107, 125, 140, 0.14)"
               />
-              <text x={x + 14} y={y + 14} fontSize={11} fill="#637789">
-                {head.title.length > 16 ? head.title.slice(0, 16) + '…' : head.title}
-              </text>
             </g>
           );
         })}

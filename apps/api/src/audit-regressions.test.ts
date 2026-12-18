@@ -277,6 +277,17 @@ describe("Phase 3 audit regressions", () => {
       expect(copy.dependencies).toHaveLength(1);
       const copied = copy.tasks.find((t) => t.title === "a")!;
       expect(copied.status).toBe(mode === "deep" ? "completed" : "not_started");
+      const history = s.getTaskHistory(copied.id);
+      expect(history).toHaveLength(mode === "deep" ? 1 : 0);
+      if (mode === "deep") {
+        const original = s.getTaskHistory(a.id)[0]!;
+        expect(history[0]).toEqual({
+          ...original,
+          id: expect.not.stringMatching(original.id),
+          taskId: copied.id,
+          eventIdAtRecord: copy.id,
+        });
+      }
       expect(s.commentsFor("task", copied.id).length).toBe(
         mode === "deep" ? 1 : 0,
       );

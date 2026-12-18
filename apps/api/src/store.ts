@@ -1106,9 +1106,9 @@ export class SagnexStore {
         taskId: t.id,
         x: t.positionX,
         y: t.positionY,
-        // The frozen Web canvas uses fixed 180 x 90 nodes (taskNodeGeometry).
-        width: 180,
-        height: 90,
+        // The frozen Web canvas uses fixed 236 x 88 nodes (taskNodeGeometry).
+        width: 236,
+        height: 88,
       })),
     });
     const source = this.require<C.EventRecord>("events", p.sourceEventId),
@@ -1317,6 +1317,13 @@ export class SagnexStore {
           status: t.storedStatus ?? t.status,
           statusChangedAt: t.statusChangedAt,
         });
+        for (const change of this.getTaskHistory(t.id))
+          this.insert("task_state_changes", {
+            ...change,
+            id: randomUUID(),
+            taskId: copyId,
+            eventIdAtRecord: event.id,
+          });
         for (const c of this.commentsFor("task", t.id))
           this.insert("comments", {
             ...c,

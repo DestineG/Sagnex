@@ -88,12 +88,175 @@ function makeSummary(id: string, title: string): EventSummary {
 describe('TaskInspector & EventInspector field-level CAS drafts', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    sessionStorage.clear();
   });
 
   afterEach(() => {
     vi.useRealTimers();
   });
 
+  function drawer(graph: EventGraph, onUpdate: () => Promise<unknown>, event = false, onDisconnect = vi.fn()) {
+    const common = { graph, onUpdate, commentPending: false, focusPending: false };
+    return render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          {event ? (
+            <EventInspector
+              {...common}
+              labels={[]}
+              onToggleEventFocus={vi.fn()}
+              onCreateEventComment={vi.fn()}
+              onCreateRelation={vi.fn()}
+              onDeleteRelation={vi.fn()}
+              relationPending={false}
+            />
+          ) : (
+            <TaskInspector
+              {...common}
+              task={graph.tasks[0]!}
+              isTaskFocused={false}
+              history={[]}
+              comments={[]}
+              onTransition={vi.fn()}
+              onToggleTaskFocus={vi.fn()}
+              onCreateComment={vi.fn()}
+              onSelectTask={vi.fn()}
+              onArchiveTask={vi.fn()}
+              onOpenMoveSingle={vi.fn()}
+              transitionPending={false}
+              archivePending={false}
+              onDisconnect={onDisconnect}
+            />
+          )}
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+  }
+  it.each([false, true])('clears a submitted draft after its drawer unmounted (event %s)', async (event) => {
+    vi.useFakeTimers();
+    const g = makeGraph();
+    const key = event ? 'sagnex:Event:' + g.id : 'sagnex:Task:' + g.tasks[0]!.id;
+    let finish!: (value: unknown) => void;
+    const update = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        })
+    );
+    const ui = drawer(g, update, event);
+    fireEvent.change(screen.getByDisplayValue(event ? g.title : g.tasks[0]!.title), {
+      target: { value: 'saved draft' }
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(650);
+    });
+    expect(update).toHaveBeenCalledOnce();
+    ui.unmount();
+    expect(sessionStorage.getItem(key)).toContain('saved draft');
+    await act(async () => finish({ revision: 9 }));
+    expect(sessionStorage.getItem(key)).toBeNull();
+  });
+  it.each([false, true])(
+    'resubmits the original value after reverting an in-flight edit in a reopened drawer (event %s)',
+    async (event) => {
+      vi.useFakeTimers();
+      const graph = makeGraph();
+      const entity = event ? graph : graph.tasks[0]!;
+      let resolve!: (value: unknown) => void;
+      const save = vi
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise((done) => {
+              resolve = done;
+            })
+        )
+        .mockResolvedValueOnce({ ...entity, revision: entity.revision + 2 });
+      const first = drawer(graph, save, event);
+      fireEvent.change(screen.getByDisplayValue(entity.title), { target: { value: 'B' } });
+      await act(async () => {
+        vi.advanceTimersByTime(610);
+      });
+      expect(save).toHaveBeenCalledWith({ title: 'B', expectedRevision: entity.revision });
+      first.unmount();
+      drawer(graph, save, event);
+      fireEvent.change(screen.getByDisplayValue('B'), { target: { value: entity.title } });
+      await act(async () => {
+        vi.advanceTimersByTime(800);
+      });
+      expect(save).toHaveBeenCalledOnce();
+      await act(async () => resolve({ ...entity, title: 'B', revision: entity.revision + 1 }));
+      expect(screen.getByDisplayValue(entity.title)).toBeInTheDocument();
+      await act(async () => {
+        vi.advanceTimersByTime(610);
+      });
+      expect(save).toHaveBeenCalledTimes(2);
+      expect(save).toHaveBeenLastCalledWith({ title: entity.title, expectedRevision: entity.revision + 1 });
+    }
+  );
+  it('retains newer edits from a reopened drawer while the previous save finishes', async () => {
+    vi.useFakeTimers();
+    const g = makeGraph();
+    let finish!: (value: unknown) => void;
+    const update = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        })
+    );
+    const ui = drawer(g, update);
+    fireEvent.change(screen.getByDisplayValue(g.tasks[0]!.title), { target: { value: 'old' } });
+    await act(async () => {
+      vi.advanceTimersByTime(650);
+    });
+    ui.unmount();
+    drawer(g, update);
+    fireEvent.change(screen.getByDisplayValue('old'), { target: { value: 'newer' } });
+    await act(async () => finish({ revision: 2 }));
+    expect(screen.getByDisplayValue('newer')).toBeInTheDocument();
+    expect(sessionStorage.getItem('sagnex:Task:' + g.tasks[0]!.id)).toContain('newer');
+  });
+  it('falls back to memory when storage reads, writes and removal throw', () => {
+    const g = makeGraph({ tasks: [makeTask({ id: 'blocked-storage' })] });
+    for (const method of ['getItem', 'setItem', 'removeItem'] as const)
+      vi.spyOn(Storage.prototype, method).mockImplementation(() => {
+        throw new Error('blocked');
+      });
+    const ui = drawer(g, vi.fn());
+    fireEvent.change(screen.getByDisplayValue(g.tasks[0]!.title), { target: { value: 'memory draft' } });
+    ui.unmount();
+    drawer(g, vi.fn());
+    fireEvent.change(screen.getByDisplayValue('memory draft'), { target: { value: g.tasks[0]!.title } });
+    expect(screen.getByDisplayValue(g.tasks[0]!.title)).toBeInTheDocument();
+    vi.restoreAllMocks();
+  });
+  it('offers jump and disconnect buttons for heads, prerequisites and successors', () => {
+    const g = makeGraph();
+    const id = g.tasks[0]!.id;
+    g.tasks.push(
+      makeTask({ id: 'head', title: 'Topic', nodeKind: 'head' }),
+      makeTask({ id: 'before', title: 'Before' }),
+      makeTask({ id: 'after', title: 'After' })
+    );
+    g.dependencies = [
+      ['head', id],
+      ['before', id],
+      [id, 'after']
+    ].map(([from, to], i) => ({
+      id: String(i),
+      sourceTaskId: from!,
+      targetTaskId: to!,
+      retiredAt: null,
+      retirementReason: null,
+      createdAt: now
+    }));
+    const disconnect = vi.fn();
+    const { container } = drawer(g, vi.fn(), false, disconnect);
+    expect(container.querySelectorAll('.dependency-chip button[type=button]')).toHaveLength(6);
+    for (const title of ['Topic', 'Before', 'After'])
+      fireEvent.click(screen.getByRole('button', { name: '断开依赖 ' + title }));
+    expect(disconnect.mock.calls).toEqual([['0'], ['1'], ['2']]);
+  });
   it('TaskInspector keeps untouched fields live on external MCP updates and sends only dirty fields with baseRevision', async () => {
     vi.useFakeTimers();
     const graph = makeGraph();
@@ -118,11 +281,14 @@ describe('TaskInspector & EventInspector field-level CAS drafts', () => {
       archivePending: false
     };
 
-    const { rerender } = render(<TaskInspector {...commonProps} task={initialTask} />);
+    const first = render(<TaskInspector {...commonProps} task={initialTask} />);
 
     // User edits ONLY description
     fireEvent.change(screen.getByDisplayValue('旧任务简介'), { target: { value: '本地新简介' } });
 
+    first.unmount();
+    const { rerender } = render(<TaskInspector {...commonProps} task={initialTask} />);
+    expect(screen.getByDisplayValue('本地新简介')).toBeInTheDocument();
     // External MCP update arrives before debounce fires: changes title & bumps revision to 2
     const mcpUpdatedTask = makeTask({ title: 'MCP 外部更新标题', description: '旧任务简介', revision: 2 });
     rerender(<TaskInspector {...commonProps} task={mcpUpdatedTask} />);
@@ -146,7 +312,8 @@ describe('TaskInspector & EventInspector field-level CAS drafts', () => {
     vi.useFakeTimers();
     const graph = makeGraph();
     const initialTask = makeTask({ revision: 1 });
-    const onUpdate = vi.fn()
+    const onUpdate = vi
+      .fn()
       .mockRejectedValueOnce(new ApiError('Revision conflict', 409, 'REVISION_CONFLICT'))
       .mockResolvedValueOnce({ ...initialTask, description: '强行覆盖内容', revision: 3 });
 
@@ -199,8 +366,7 @@ describe('TaskInspector & EventInspector field-level CAS drafts', () => {
   it('EventInspector preserves external updates to untouched fields, handles 409 conflict discard, and paginates relation targets', async () => {
     vi.useFakeTimers();
     const graph = makeGraph({ revision: 3 });
-    const onUpdate = vi.fn()
-      .mockRejectedValueOnce(new ApiError('Revision conflict', 409, 'REVISION_CONFLICT'));
+    const onUpdate = vi.fn().mockRejectedValueOnce(new ApiError('Revision conflict', 409, 'REVISION_CONFLICT'));
 
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const commonProps = {
@@ -256,7 +422,8 @@ describe('TaskInspector & EventInspector field-level CAS drafts', () => {
 
     // Switch back to real timers to verify relation target pagination
     vi.useRealTimers();
-    const listEventsSpy = vi.spyOn(api, 'listEvents')
+    const listEventsSpy = vi
+      .spyOn(api, 'listEvents')
       .mockResolvedValueOnce({
         events: [makeSummary('22222222-2222-4222-8222-222222222222', '第一页关联事件')],
         cursor: 'rel-cursor-2'
@@ -271,9 +438,11 @@ describe('TaskInspector & EventInspector field-level CAS drafts', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '加载更多事件' }));
     await waitFor(() => expect(screen.getByRole('option', { name: /第二页关联事件/ })).toBeInTheDocument());
-    expect(listEventsSpy).toHaveBeenLastCalledWith(expect.objectContaining({
-      limit: 50,
-      cursor: 'rel-cursor-2'
-    }));
+    expect(listEventsSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        limit: 50,
+        cursor: 'rel-cursor-2'
+      })
+    );
   });
 });

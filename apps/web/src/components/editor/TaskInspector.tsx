@@ -1,3 +1,4 @@
+import { isSavingField, submitInspectorDraft, useInspectorDraft } from './useInspectorDraft';
 import type { Comment, CommentKind, EventGraph, StateChange, Task, TaskNodeKind, TaskStatus } from '@sagnex/contracts';
 import { Archive, ArchiveRestore, Bookmark, Check, MoveRight, Pause, Pin, PinOff, Play, Send } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -17,10 +18,17 @@ interface TaskInspectorProps {
   history: StateChange[];
   comments: Comment[];
   autoFocusComment?: boolean;
-  onUpdate: (value: { title?: string; description?: string; nodeKind?: TaskNodeKind; expectedRevision?: number; expectedEventRevision?: number }) => Promise<unknown>;
+  onUpdate: (value: {
+    title?: string;
+    description?: string;
+    nodeKind?: TaskNodeKind;
+    expectedRevision?: number;
+    expectedEventRevision?: number;
+  }) => Promise<unknown>;
   onTransition: (status: TaskStatus, comment: string, onSuccess: () => void) => void;
   onToggleTaskFocus: () => void;
   onCreateComment: (content: string, kind: CommentKind, onSuccess: () => void) => void;
+  onDisconnect?: (id: string) => void;
   onSelectTask: (id: string) => void;
   onArchiveTask: (archived: boolean) => void;
   onOpenMoveSingle: () => void;
@@ -47,6 +55,7 @@ export function TaskInspector({
   onTransition,
   onToggleTaskFocus,
   onCreateComment,
+  onDisconnect,
   onSelectTask,
   onArchiveTask,
   onOpenMoveSingle,
@@ -55,11 +64,12 @@ export function TaskInspector({
   commentPending,
   archivePending
 }: TaskInspectorProps) {
-  const [draft, setDraft] = useState<TaskDraft | null>(null);
+  const draftKey = 'sagnex:Task:' + task.id;
+  const [draft, setDraft] = useInspectorDraft<TaskDraft | null>(draftKey, null);
   const [conflictMessage, setConflictMessage] = useState('');
-  const [statusComment, setStatusComment] = useState('');
-  const [comment, setComment] = useState('');
-  const [commentKind, setCommentKind] = useState<CommentKind>('note');
+  const [statusComment, setStatusComment] = useInspectorDraft(draftKey + ':status', '');
+  const [comment, setComment] = useInspectorDraft(draftKey + ':comment', '');
+  const [commentKind, setCommentKind] = useInspectorDraft<CommentKind>(draftKey + ':kind', 'note');
   const onUpdateRef = useRef(onUpdate);
   useEffect(() => {
     onUpdateRef.current = onUpdate;
@@ -69,8 +79,10 @@ export function TaskInspector({
   const title = draft?.title ?? task.title;
   const description = draft?.description ?? task.description;
 
-  const hasDirtyTitle = draft?.title !== undefined && draft.title !== task.title;
-  const hasDirtyDescription = draft?.description !== undefined && draft.description !== task.description;
+  const hasDirtyTitle =
+    draft?.title !== undefined && (draft.title !== task.title || draft.baseRevision > task.revision);
+  const hasDirtyDescription =
+    draft?.description !== undefined && (draft.description !== task.description || draft.baseRevision > task.revision);
   const hasDirtyFields = hasDirtyTitle || hasDirtyDescription;
 
   function patchDraft(patch: Partial<Pick<TaskDraft, 'title' | 'description'>>) {
@@ -81,8 +93,14 @@ export function TaskInspector({
         ...current,
         ...patch
       };
-      if (next.title === task.title) delete next.title;
-      if (next.description === task.description) delete next.description;
+      if (next.title === task.title && !isSavingField(draftKey, 'title') && next.baseRevision <= task.revision)
+        delete next.title;
+      if (
+        next.description === task.description &&
+        !isSavingField(draftKey, 'description') &&
+        next.baseRevision <= task.revision
+      )
+        delete next.description;
       if (next.title === undefined && next.description === undefined) return null;
       return next;
     });
@@ -99,30 +117,21 @@ export function TaskInspector({
 
     const snapshot = { ...draft };
     const timer = window.setTimeout(() => {
-      void onUpdateRef.current(payload)
-        .then((updated) => {
-          const nextRevision =
-            updated && typeof updated === 'object' && 'revision' in updated && typeof updated.revision === 'number'
-              ? updated.revision
-              : undefined;
-          setDraft((current) => {
-            if (!current) return null;
-            const next: TaskDraft = { ...current, baseRevision: nextRevision ?? current.baseRevision };
-            if (current.title === snapshot.title) delete next.title;
-            if (current.description === snapshot.description) delete next.description;
-            if (next.title === undefined && next.description === undefined) return null;
-            return next;
-          });
-          setConflictMessage('');
-        })
-        .catch((cause) => {
+      submitInspectorDraft(
+        draftKey,
+        snapshot,
+        () => onUpdateRef.current(payload),
+        setDraft,
+        () => setConflictMessage(''),
+        (cause) => {
           if (cause instanceof ApiError && cause.code === 'REVISION_CONFLICT') {
             setConflictMessage('检测到外部更新（版本冲突），已停止自动覆盖本地草稿。');
           }
-        });
+        }
+      );
     }, 600);
     return () => window.clearTimeout(timer);
-  }, [conflictMessage, draft, hasDirtyDescription, hasDirtyFields, hasDirtyTitle, readOnly]);
+  }, [conflictMessage, draft, draftKey, hasDirtyDescription, hasDirtyFields, hasDirtyTitle, readOnly, setDraft]);
 
   function forceOverwriteLatest() {
     if (!draft) return;
@@ -131,18 +140,25 @@ export function TaskInspector({
     };
     if (draft.title !== undefined && draft.title.trim()) payload.title = draft.title.trim();
     if (draft.description !== undefined) payload.description = draft.description;
-    void onUpdateRef.current(payload)
-      .then(() => {
-        setDraft(null);
-        setConflictMessage('');
-      })
-      .catch((cause) => {
+    submitInspectorDraft(
+      draftKey,
+      draft,
+      () => onUpdateRef.current(payload),
+      setDraft,
+      () => setConflictMessage(''),
+      (cause) => {
         if (cause instanceof ApiError && cause.code === 'REVISION_CONFLICT') {
           setConflictMessage('服务端又有新变更，请重试覆盖或放弃本地修改。');
         }
-      });
+      }
+    );
   }
 
+  const outgoing = graph.tasks.filter(
+    (t) =>
+      !t.archivedAt &&
+      graph.dependencies.some((e) => !e.retiredAt && e.sourceTaskId === task.id && e.targetTaskId === t.id)
+  );
   const incoming = graph.dependencies
     .filter((edge) => edge.retiredAt == null && edge.targetTaskId === task.id)
     .map((edge) => graph.tasks.find((candidate) => candidate.id === edge.sourceTaskId && candidate.archivedAt == null))
@@ -166,7 +182,10 @@ export function TaskInspector({
       .finally(() => setKindPending(false));
   }
 
-  const transitionTo = (status: TaskStatus) => onTransition(status, statusComment, () => setStatusComment(''));
+  const transitionTo = (status: TaskStatus) =>
+    onTransition(status, statusComment, () =>
+      setStatusComment((current) => (current === statusComment ? '' : current))
+    );
 
   return (
     <div className="inspector-content">
@@ -180,44 +199,97 @@ export function TaskInspector({
               disabled={focusPending}
               onClick={onToggleTaskFocus}
             >
-              {isTaskFocused ? <><PinOff />取消关注</> : <><Pin />{isHead ? '关注此专题' : '关注此任务'}</>}
+              {isTaskFocused ? (
+                <>
+                  <PinOff />
+                  取消关注
+                </>
+              ) : (
+                <>
+                  <Pin />
+                  {isHead ? '关注此专题' : '关注此任务'}
+                </>
+              )}
             </button>
           )}
         </div>
-        {!readOnly && (
-          <div className="field compact">
-            <span>节点类型</span>
-            <div className="segmented compact" role="group" aria-label="切换节点类型">
-              <button
-                type="button"
-                className={!isHead ? 'selected' : ''}
-                disabled={kindPending}
-                onClick={() => switchNodeKind('task')}
-              >
-                普通任务
-              </button>
-              <button
-                type="button"
-                className={isHead ? 'selected' : ''}
-                disabled={kindPending}
-                onClick={() => switchNodeKind('head')}
-              >
-                <Bookmark />头节点
-              </button>
+        <details>
+          <summary aria-label="更多任务操作">···</summary>{' '}
+          {!graph.archivedAt && (
+            <section className="task-inspector-footer-actions">
+              {!task.archivedAt ? (
+                <>
+                  <button type="button" className="button small" onClick={onOpenMoveSingle}>
+                    <MoveRight />
+                    迁移到其他事件…
+                  </button>
+                  <button
+                    type="button"
+                    className="button small danger-text"
+                    disabled={archivePending}
+                    onClick={() => onArchiveTask(true)}
+                  >
+                    <Archive />
+                    {archivePending ? '归档中...' : '软归档任务'}
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="button small"
+                  disabled={archivePending}
+                  onClick={() => onArchiveTask(false)}
+                >
+                  <ArchiveRestore />
+                  恢复任务
+                </button>
+              )}
+            </section>
+          )}
+          {!readOnly && (
+            <div className="field compact">
+              <span>节点类型</span>
+              <div className="segmented compact" role="group" aria-label="切换节点类型">
+                <button
+                  type="button"
+                  className={!isHead ? 'selected' : ''}
+                  disabled={kindPending}
+                  onClick={() => switchNodeKind('task')}
+                >
+                  普通任务
+                </button>
+                <button
+                  type="button"
+                  className={isHead ? 'selected' : ''}
+                  disabled={kindPending}
+                  onClick={() => switchNodeKind('head')}
+                >
+                  <Bookmark />
+                  头节点
+                </button>
+              </div>
+              {isDerivedHead && (
+                <p className="muted">
+                  切回普通任务后，将恢复其原存储状态「{taskStatusText[task.storedStatus ?? 'not_started']}
+                  」，且出边恢复为时序门控依赖。
+                </p>
+              )}
             </div>
-            {isDerivedHead && (
-              <p className="muted">
-                切回普通任务后，将恢复其原存储状态「{taskStatusText[task.storedStatus ?? 'not_started']}」，且出边恢复为时序门控依赖。
-              </p>
-            )}
-          </div>
-        )}
+          )}
+        </details>
         {task.archivedAt && <p className="module-notice error">该任务已软归档，恢复后可继续推进或编辑。</p>}
         {conflictMessage && (
           <div className="error-banner conflict-banner" role="alert">
             <p>{conflictMessage}</p>
             <div className="conflict-actions">
-              <button type="button" className="button small" onClick={() => { setDraft(null); setConflictMessage(''); }}>
+              <button
+                type="button"
+                className="button small"
+                onClick={() => {
+                  setDraft(null);
+                  setConflictMessage('');
+                }}
+              >
                 放弃本地修改
               </button>
               <button type="button" className="button small primary" onClick={forceOverwriteLatest}>
@@ -232,34 +304,60 @@ export function TaskInspector({
         </label>
         <label className="field compact">
           <span>简介</span>
-          <textarea rows={4} value={description} onChange={(event) => patchDraft({ description: event.target.value })} disabled={readOnly} />
+          <textarea
+            rows={4}
+            value={description}
+            onChange={(event) => patchDraft({ description: event.target.value })}
+            disabled={readOnly}
+          />
         </label>
-        {incomingTopics.length > 0 && (
-          <div className="field compact">
-            <span>所属主题</span>
-            <div className="dependency-list">
-              {incomingTopics.map((item) => (
-                <button type="button" key={item.id} onClick={() => onSelectTask(item.id)}>
-                  {item.title}<i>{item.headProgress?.isDerived ? `${item.headProgress.completed}/${item.headProgress.total}` : taskStatusText[item.status]}</i>
-                </button>
-              ))}
-            </div>
-          </div>
+        {(
+          [
+            ['所属主题', incomingTopics, false],
+            ['前置任务', incomingDeps, false],
+            ['直接后继', outgoing, true]
+          ] as const
+        ).map(
+          ([label, items, forward]) =>
+            items.length > 0 && (
+              <div className="field compact" key={label}>
+                <span>{label}</span>
+                <div className="dependency-list">
+                  {items.map((item) => {
+                    const edge = graph.dependencies.find(
+                      (e) =>
+                        !e.retiredAt &&
+                        e.sourceTaskId === (forward ? task.id : item.id) &&
+                        e.targetTaskId === (forward ? item.id : task.id)
+                    );
+                    return (
+                      <span className="dependency-chip" key={item.id}>
+                        <button type="button" onClick={() => onSelectTask(item.id)}>
+                          {item.title}
+                          {item.nodeKind === 'head' && (
+                            <i>
+                              {item.headProgress?.isDerived
+                                ? item.headProgress.completed + '/' + item.headProgress.total
+                                : taskStatusText[item.status]}
+                            </i>
+                          )}
+                        </button>
+                        {!readOnly && edge && onDisconnect && (
+                          <button
+                            type="button"
+                            aria-label={'断开依赖 ' + item.title}
+                            onClick={() => onDisconnect(edge.id)}
+                          >
+                            ×
+                          </button>
+                        )}
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            )
         )}
-        <div className="field compact">
-          <span>前置任务</span>
-          {incomingDeps.length ? (
-            <div className="dependency-list">
-              {incomingDeps.map((item) => (
-                <button type="button" key={item.id} onClick={() => onSelectTask(item.id)}>
-                  {item.title}<i>{taskStatusText[item.status]}</i>
-                </button>
-              ))}
-            </div>
-          ) : (
-            <p className="muted">无</p>
-          )}
-        </div>
       </section>
 
       <section>
@@ -274,9 +372,7 @@ export function TaskInspector({
         {isDerivedHead && headProgress && (
           <p className="muted">状态由下游 {headProgress.total} 个普通子任务自动推导，无需手动切换。</p>
         )}
-        {isHead && !isDerivedHead && (
-          <p className="muted">当前无下游子任务，可手动设置默认状态。</p>
-        )}
+        {isHead && !isDerivedHead && <p className="muted">当前无下游子任务，可手动设置默认状态。</p>}
         {!readOnly && !isDerivedHead && (
           <>
             <label className="field compact status-comment">
@@ -286,37 +382,56 @@ export function TaskInspector({
             <div className="task-actions">
               {task.status === 'not_started' && (
                 <>
-                  <button className="button primary" disabled={transitionPending} onClick={() => transitionTo('in_progress')}>
-                    <Play />开始
+                  <button
+                    className="button primary"
+                    disabled={transitionPending}
+                    onClick={() => transitionTo('in_progress')}
+                  >
+                    <Play />
+                    开始
                   </button>
                   <button className="button" disabled={transitionPending} onClick={() => transitionTo('completed')}>
-                    <Check />直接完成
+                    <Check />
+                    直接完成
                   </button>
                 </>
               )}
               {task.status === 'in_progress' && (
                 <>
                   <button className="button" disabled={transitionPending} onClick={() => transitionTo('paused')}>
-                    <Pause />暂停
+                    <Pause />
+                    暂停
                   </button>
-                  <button className="button primary" disabled={transitionPending} onClick={() => transitionTo('completed')}>
-                    <Check />完成
+                  <button
+                    className="button primary"
+                    disabled={transitionPending}
+                    onClick={() => transitionTo('completed')}
+                  >
+                    <Check />
+                    完成
                   </button>
                 </>
               )}
               {task.status === 'paused' && (
                 <>
                   <button className="button" disabled={transitionPending} onClick={() => transitionTo('in_progress')}>
-                    <Play />继续
+                    <Play />
+                    继续
                   </button>
-                  <button className="button primary" disabled={transitionPending} onClick={() => transitionTo('completed')}>
-                    <Check />完成
+                  <button
+                    className="button primary"
+                    disabled={transitionPending}
+                    onClick={() => transitionTo('completed')}
+                  >
+                    <Check />
+                    完成
                   </button>
                 </>
               )}
               {task.status === 'completed' && (
                 <button className="button" disabled={transitionPending} onClick={() => transitionTo('in_progress')}>
-                  <Play />重新打开
+                  <Play />
+                  重新打开
                 </button>
               )}
             </div>
@@ -331,7 +446,10 @@ export function TaskInspector({
             className="comment-compose"
             onSubmit={(event) => {
               event.preventDefault();
-              if (comment.trim()) onCreateComment(comment.trim(), commentKind, () => setComment(''));
+              if (comment.trim())
+                onCreateComment(comment.trim(), commentKind, () =>
+                  setComment((current) => (current === comment ? '' : current))
+                );
             }}
           >
             <div className="comment-kind-picker" role="group" aria-label="评论类型">
@@ -339,7 +457,11 @@ export function TaskInspector({
                 <button
                   key={option.value}
                   type="button"
-                  className={commentKind === option.value ? `kind-pill kind-${option.value} selected` : `kind-pill kind-${option.value}`}
+                  className={
+                    commentKind === option.value
+                      ? `kind-pill kind-${option.value} selected`
+                      : `kind-pill kind-${option.value}`
+                  }
                   aria-pressed={commentKind === option.value}
                   onClick={() => setCommentKind(option.value)}
                 >
@@ -387,53 +509,26 @@ export function TaskInspector({
       </section>
 
       <section>
-        <p className="inspector-label">状态历史</p>
-        {history.length ? (
-          <div className="history-list">
-            {history.map((change) => (
-              <div key={change.id}>
-                <i />
-                <span>
-                  {taskStatusText[change.fromStatus]} → {taskStatusText[change.toStatus]}
-                  {change.comment && <em>{change.comment}</em>}
-                  <time>{formatDate(change.changedAt)}</time>
-                </span>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <p className="muted">尚无状态变化</p>
-        )}
-      </section>
-
-      {!graph.archivedAt && (
-        <section className="task-inspector-footer-actions">
-          {!task.archivedAt ? (
-            <>
-              <button type="button" className="button small" onClick={onOpenMoveSingle}>
-                <MoveRight />迁移到其他事件…
-              </button>
-              <button
-                type="button"
-                className="button small danger-text"
-                disabled={archivePending}
-                onClick={() => onArchiveTask(true)}
-              >
-                <Archive />{archivePending ? '归档中...' : '软归档任务'}
-              </button>
-            </>
+        <details>
+          <summary>状态历史 ({history.length}) ▸</summary>
+          {history.length ? (
+            <div className="history-list">
+              {history.map((change) => (
+                <div key={change.id}>
+                  <i />
+                  <span>
+                    {taskStatusText[change.fromStatus]} → {taskStatusText[change.toStatus]}
+                    {change.comment && <em>{change.comment}</em>}
+                    <time>{formatDate(change.changedAt)}</time>
+                  </span>
+                </div>
+              ))}
+            </div>
           ) : (
-            <button
-              type="button"
-              className="button small"
-              disabled={archivePending}
-              onClick={() => onArchiveTask(false)}
-            >
-              <ArchiveRestore />恢复任务
-            </button>
+            <p className="muted">尚无状态变化</p>
           )}
-        </section>
-      )}
+        </details>
+      </section>
     </div>
   );
 }

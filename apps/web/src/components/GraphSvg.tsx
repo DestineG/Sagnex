@@ -1,7 +1,7 @@
 import type { Dependency, Task, TaskStatus } from '@sagnex/contracts';
 import { useId } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { formatStatusDate, taskStatusText } from '../api';
+import { taskStatusText } from '../api';
 import { FLOW_NODE_HEIGHT as NODE_HEIGHT, FLOW_NODE_WIDTH as NODE_WIDTH, getEditorEdgePath, GRAPH_EDGE_COLOR, GRAPH_EDGE_WIDTH } from './taskNodeGeometry';
 
 const PADDING = 44;
@@ -110,14 +110,15 @@ export function GraphSvg({ tasks, dependencies, className, width, height, intera
     <g className="graph-nodes">
       {liveTasks.map((task) => {
         const palette = statusColors[task.status];
+        const first=truncateSvgText(task.title,NODE_WIDTH-36,15);
+        const split=first===task.title?task.title.length:first.slice(0,-1).length;
         const node = <g>
           <rect x={task.positionX} y={task.positionY} width={NODE_WIDTH} height={NODE_HEIGHT} rx="7" fill={palette.fill} stroke={palette.border} strokeWidth="2" />
           <rect x={task.positionX} y={task.positionY} width="5" height={NODE_HEIGHT} rx="2.5" fill={palette.accent} />
-          <text clipPath={`url(#task-text-${task.id})`} x={task.positionX + 18} y={task.positionY + 27} fill="#1f2923" fontFamily="Segoe UI, Microsoft YaHei, sans-serif" fontSize="15" fontWeight="600">{truncateSvgText(task.title, NODE_WIDTH - 36, 15)}</text>
-          {task.description && <text clipPath={`url(#task-text-${task.id})`} x={task.positionX + 18} y={task.positionY + 51} fill="#69756e" fontFamily="Segoe UI, Microsoft YaHei, sans-serif" fontSize="11">{truncateSvgText(task.description, NODE_WIDTH - 36, 11)}</text>}
+          <text clipPath={`url(#task-text-${task.id})`} x={task.positionX + 18} y={task.positionY + 21} fill="#1f2923" fontFamily="Segoe UI, Microsoft YaHei, sans-serif" fontSize="15" fontWeight="600">{task.title.slice(0,split)}<tspan x={task.positionX+18} dy={17}>{truncateSvgText(task.title.slice(split),NODE_WIDTH-36,15)}</tspan></text>
+          {task.description && <text clipPath={`url(#task-text-${task.id})`} x={task.positionX + 18} y={task.positionY + 54} fill="#69756e" fontFamily="Segoe UI, Microsoft YaHei, sans-serif" fontSize="11">{truncateSvgText(task.description, NODE_WIDTH - 36, 11)}</text>}
           <StatusGlyph status={task.status} x={task.positionX + 19} y={task.positionY + NODE_HEIGHT - 20} />
           <text x={task.positionX + 37} y={task.positionY + NODE_HEIGHT - 15} fill={palette.text} fontFamily="Segoe UI, Microsoft YaHei, sans-serif" fontSize="12">{taskStatusText[task.status]}</text>
-          <text x={task.positionX + NODE_WIDTH - 16} y={task.positionY + NODE_HEIGHT - 15} textAnchor="end" fill="#69756e" fontFamily="Segoe UI, Microsoft YaHei, sans-serif" fontSize="10">{formatStatusDate(task.statusChangedAt)}</text>
         </g>;
         if (!interactive) return <g key={task.id}>{node}</g>;
         return <g

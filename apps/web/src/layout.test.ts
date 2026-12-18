@@ -27,7 +27,7 @@ describe('computeAutoLayout', () => {
     assertNoOverlap(Array.from(pos.values()));
   });
 
-  it('packs multiple disconnected components into a widescreen 2D grid with zero overlap', () => {
+  it('stacks disconnected components vertically with zero overlap', () => {
     const nodeIds = Array.from({ length: 12 }, (_, i) => `n${i}`);
     const edges: Array<[string, string]> = [
       ['n0', 'n1'],
@@ -40,13 +40,8 @@ describe('computeAutoLayout', () => {
     expect(list).toHaveLength(12);
     assertNoOverlap(list);
 
-    const minX = Math.min(...list.map((p) => p.x));
-    const maxX = Math.max(...list.map((p) => p.x + FLOW_NODE_WIDTH));
-    const minY = Math.min(...list.map((p) => p.y));
-    const maxY = Math.max(...list.map((p) => p.y + FLOW_NODE_HEIGHT));
-    const width = maxX - minX;
-    const height = maxY - minY;
-    // Widescreen packing: width must be larger than height (not a tall 1-column strip)
-    expect(width).toBeGreaterThan(height);
+    expect(pos.get('n1')!.x).toBe(348);
+    expect(pos.get('n3')!.y).toBeGreaterThan(pos.get('n0')!.y);
+    expect(pos.get('n5')!.y).toBeGreaterThan(pos.get('n3')!.y);
   });
 });

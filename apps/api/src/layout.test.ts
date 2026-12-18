@@ -23,7 +23,7 @@ it("flushes once for plans, dry runs, successors, copy and archive, never for me
   const graph = s.planEvent(plan).graph;
   expect(graph.layoutMode).toBe("auto");
   expect(graph.layoutRevision).toBe(2);
-  expect(graph.tasks.map((t) => t.positionX).sort()).toEqual([0, 292]);
+  expect(graph.tasks.map((t) => t.positionX).sort()).toEqual([0, 348]);
   const rev = () => s.getEvent(graph.id).layoutRevision;
   const a = graph.tasks.find((t) => t.title === "A")!;
   s.updateTask(a.id, { title: "new" });
@@ -159,11 +159,11 @@ it("keeps manual cards fixed for additions, restores and multi-task moves and in
     });
   pin(2);
   const child = s.createSuccessorTask(old.id, { title: "child" }).task;
-  expect(child.positionX).toBe(292);
+  expect(child.positionX).toBe(348);
   s.archiveTask(child.id, { archived: true });
   const other = s.createTask(dst.id, {
     title: "new",
-    positionX: 292,
+    positionX: 348,
     positionY: 0,
   });
   s.archiveTask(child.id, { archived: false });
@@ -193,7 +193,7 @@ it("keeps manual cards fixed for additions, restores and multi-task moves and in
   for (const p of fresh.layouts)
     expect(s.task(p.taskId)).toMatchObject({ positionX: p.x, positionY: p.y });
   expect(Math.abs(moved.tasks[0]!.positionX - moved.tasks[1]!.positionX)).toBe(
-    292,
+    348,
   );
   const copy = s.copyEvent(dst.id, { title: "copy", mode: "shallow" });
   expect(copy.layoutMode).toBe("manual");
@@ -213,7 +213,7 @@ it("coalesces arbitrary topology edits and caches the final positions only", () 
     });
     return { a, b, edge };
   });
-  expect(result.a.positionX - result.b.positionX).toBe(292);
+  expect(result.a.positionX - result.b.positionX).toBe(348);
   expect(s.getEvent(event.id).layoutRevision).toBe(2);
   expect(s.write("batch", {}, () => null)).toEqual(result);
   s.retireDependency(result.edge.id, { retirementReason: "retire" });

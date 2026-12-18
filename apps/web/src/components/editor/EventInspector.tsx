@@ -1,3 +1,4 @@
+import { isSavingField, submitInspectorDraft, useInspectorDraft } from './useInspectorDraft';
 import type {
   CommentKind,
   EventGraph,
@@ -9,7 +10,7 @@ import type {
   UpdateEventInput
 } from '@sagnex/contracts';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { GitBranch, Pin, PinOff, Plus, Send, Trash2 } from 'lucide-react';
+import { GitBranch, Plus, Send, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ApiError, api, commentKindText, eventKindShortText, formatDate, relationKindText } from '../../api';
@@ -48,19 +49,20 @@ export function EventInspector({
   graph,
   labels,
   onUpdate,
-  onToggleEventFocus,
+
   onCreateEventComment,
   onCreateRelation,
   onDeleteRelation,
-  focusPending,
+
   commentPending,
   relationPending
 }: EventInspectorProps) {
   const navigate = useNavigate();
-  const [draft, setDraft] = useState<EventDraft | null>(null);
+  const draftKey = 'sagnex:Event:' + graph.id;
+  const [draft, setDraft] = useInspectorDraft<EventDraft | null>(draftKey, null);
   const [conflictMessage, setConflictMessage] = useState('');
-  const [commentText, setCommentText] = useState('');
-  const [commentKind, setCommentKind] = useState<CommentKind>('decision');
+  const [commentText, setCommentText] = useInspectorDraft(draftKey + ':comment', '');
+  const [commentKind, setCommentKind] = useInspectorDraft<CommentKind>(draftKey + ':kind', 'decision');
   const [addingRelation, setAddingRelation] = useState(false);
   const [relKind, setRelKind] = useState<EventRelationKind>('follows');
   const [relSearch, setRelSearch] = useState('');
@@ -73,11 +75,12 @@ export function EventInspector({
 
   const relationEventsQuery = useInfiniteQuery({
     queryKey: ['events', 'relation-targets', relSearch.trim()],
-    queryFn: ({ pageParam }) => api.listEvents({
-      search: relSearch.trim() || undefined,
-      limit: 50,
-      cursor: pageParam
-    }),
+    queryFn: ({ pageParam }) =>
+      api.listEvents({
+        search: relSearch.trim() || undefined,
+        limit: 50,
+        cursor: pageParam
+      }),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (lastPage) => lastPage.cursor ?? undefined,
     enabled: addingRelation
@@ -95,9 +98,13 @@ export function EventInspector({
   const description = draft?.description ?? graph.description;
   const summary = draft?.summary ?? serverSummary;
 
-  const hasDirtyTitle = draft?.title !== undefined && draft.title !== graph.title;
-  const hasDirtyDescription = draft?.description !== undefined && draft.description !== graph.description;
-  const hasDirtySummary = draft?.summary !== undefined && draft.summary !== serverSummary;
+  const hasDirtyTitle =
+    draft?.title !== undefined && (draft.title !== graph.title || draft.baseRevision > graph.revision);
+  const hasDirtyDescription =
+    draft?.description !== undefined &&
+    (draft.description !== graph.description || draft.baseRevision > graph.revision);
+  const hasDirtySummary =
+    draft?.summary !== undefined && (draft.summary !== serverSummary || draft.baseRevision > graph.revision);
   const hasDirtyFields = hasDirtyTitle || hasDirtyDescription || hasDirtySummary;
 
   function patchDraft(patch: Partial<Pick<EventDraft, 'title' | 'description' | 'summary'>>) {
@@ -108,9 +115,16 @@ export function EventInspector({
         ...current,
         ...patch
       };
-      if (next.title === graph.title) delete next.title;
-      if (next.description === graph.description) delete next.description;
-      if (next.summary === serverSummary) delete next.summary;
+      if (next.title === graph.title && !isSavingField(draftKey, 'title') && next.baseRevision <= graph.revision)
+        delete next.title;
+      if (
+        next.description === graph.description &&
+        !isSavingField(draftKey, 'description') &&
+        next.baseRevision <= graph.revision
+      )
+        delete next.description;
+      if (next.summary === serverSummary && !isSavingField(draftKey, 'summary') && next.baseRevision <= graph.revision)
+        delete next.summary;
       if (next.title === undefined && next.description === undefined && next.summary === undefined) return null;
       return next;
     });
@@ -126,31 +140,31 @@ export function EventInspector({
 
     const snapshot = { ...draft };
     const timer = window.setTimeout(() => {
-      void onUpdateRef.current(payload)
-        .then((updated) => {
-          const nextRevision =
-            updated && typeof updated === 'object' && 'revision' in updated && typeof updated.revision === 'number'
-              ? updated.revision
-              : undefined;
-          setDraft((current) => {
-            if (!current) return null;
-            const next: EventDraft = { ...current, baseRevision: nextRevision ?? current.baseRevision };
-            if (current.title === snapshot.title) delete next.title;
-            if (current.description === snapshot.description) delete next.description;
-            if (current.summary === snapshot.summary) delete next.summary;
-            if (next.title === undefined && next.description === undefined && next.summary === undefined) return null;
-            return next;
-          });
-          setConflictMessage('');
-        })
-        .catch((cause) => {
+      submitInspectorDraft(
+        draftKey,
+        snapshot,
+        () => onUpdateRef.current(payload),
+        setDraft,
+        () => setConflictMessage(''),
+        (cause) => {
           if (cause instanceof ApiError && cause.code === 'REVISION_CONFLICT') {
             setConflictMessage('检测到外部更新（版本冲突），已停止自动覆盖本地草稿。');
           }
-        });
+        }
+      );
     }, 600);
     return () => window.clearTimeout(timer);
-  }, [conflictMessage, draft, hasDirtyDescription, hasDirtyFields, hasDirtySummary, hasDirtyTitle, readOnly]);
+  }, [
+    conflictMessage,
+    draft,
+    draftKey,
+    hasDirtyDescription,
+    hasDirtyFields,
+    hasDirtySummary,
+    hasDirtyTitle,
+    readOnly,
+    setDraft
+  ]);
 
   function submitImmediateUpdate(payload: UpdateEventInput) {
     void onUpdateRef.current(payload).catch((cause) => {
@@ -166,16 +180,18 @@ export function EventInspector({
     if (draft.title !== undefined && draft.title.trim()) payload.title = draft.title.trim();
     if (draft.description !== undefined) payload.description = draft.description;
     if (draft.summary !== undefined) payload.summary = draft.summary.trim() ? draft.summary : null;
-    void onUpdateRef.current(payload)
-      .then(() => {
-        setDraft(null);
-        setConflictMessage('');
-      })
-      .catch((cause) => {
+    submitInspectorDraft(
+      draftKey,
+      draft,
+      () => onUpdateRef.current(payload),
+      setDraft,
+      () => setConflictMessage(''),
+      (cause) => {
         if (cause instanceof ApiError && cause.code === 'REVISION_CONFLICT') {
           setConflictMessage('服务端又有新变更，请重试覆盖或放弃本地修改。');
         }
-      });
+      }
+    );
   }
 
   const selectedLabels = graph.labels.map((label) => label.id);
@@ -189,9 +205,10 @@ export function EventInspector({
 
   function submitRelation() {
     if (!relTargetEventId) return;
-    const input: SetRelationInput = relKind === 'contributes_to' && relTargetTaskId
-      ? { sourceEventId: graph.id, kind: 'contributes_to', targetTaskId: relTargetTaskId }
-      : { sourceEventId: graph.id, kind: relKind, targetEventId: relTargetEventId };
+    const input: SetRelationInput =
+      relKind === 'contributes_to' && relTargetTaskId
+        ? { sourceEventId: graph.id, kind: 'contributes_to', targetTaskId: relTargetTaskId }
+        : { sourceEventId: graph.id, kind: relKind, targetEventId: relTargetEventId };
     onCreateRelation(input, () => {
       setAddingRelation(false);
       setRelSearch('');
@@ -205,22 +222,19 @@ export function EventInspector({
       <section>
         <div className="inspector-section-head">
           <p className="inspector-label">事件概览</p>
-          {!readOnly && (
-            <button
-              type="button"
-              className={graph.isEventFocused ? 'button small active' : 'button small'}
-              disabled={focusPending}
-              onClick={onToggleEventFocus}
-            >
-              {graph.isEventFocused ? <><PinOff />取消整事件关注</> : <><Pin />关注此事件</>}
-            </button>
-          )}
         </div>
         {conflictMessage && (
           <div className="error-banner conflict-banner" role="alert">
             <p>{conflictMessage}</p>
             <div className="conflict-actions">
-              <button type="button" className="button small" onClick={() => { setDraft(null); setConflictMessage(''); }}>
+              <button
+                type="button"
+                className="button small"
+                onClick={() => {
+                  setDraft(null);
+                  setConflictMessage('');
+                }}
+              >
                 放弃本地修改
               </button>
               <button type="button" className="button small primary" onClick={forceOverwriteLatest}>
@@ -244,7 +258,13 @@ export function EventInspector({
         </div>
         <label className="field compact">
           <span>简介（Before · 立项意图）</span>
-          <EmojiTextInput rows={3} value={description} onChange={(val) => patchDraft({ description: val })} maxLength={2000} disabled={readOnly} />
+          <EmojiTextInput
+            rows={3}
+            value={description}
+            onChange={(val) => patchDraft({ description: val })}
+            maxLength={2000}
+            disabled={readOnly}
+          />
         </label>
         <label className="field compact">
           <span>复盘总结（After · 阶段结论）</span>
@@ -282,13 +302,21 @@ export function EventInspector({
         <p className="inspector-label">{graph.kind === 'project' ? '战役进度' : '容器统计'}</p>
         {graph.kind === 'project' ? (
           <>
-            <strong>{completed} / {total}</strong>
-            <span className="progress wide"><i style={{ width: `${total ? (completed / total) * 100 : 0}%` }} /></span>
+            <strong>
+              {completed} / {total}
+            </strong>
+            <span className="progress wide">
+              <i style={{ width: `${total ? (completed / total) * 100 : 0}%` }} />
+            </span>
           </>
         ) : graph.kind === 'collection' ? (
-          <strong>待处理 {pending} · 已完成 {completed}</strong>
+          <strong>
+            待处理 {pending} · 已完成 {completed}
+          </strong>
         ) : (
-          <strong>进行中 {graph.taskCounts.inProgress} · 已完成 {completed} · 共 {total}</strong>
+          <strong>
+            进行中 {graph.taskCounts.inProgress} · 已完成 {completed} · 共 {total}
+          </strong>
         )}
       </section>
 
@@ -296,12 +324,9 @@ export function EventInspector({
         <div className="inspector-section-head">
           <p className="inspector-label">关联脉络</p>
           {!readOnly && (
-            <button
-              type="button"
-              className="button small"
-              onClick={() => setAddingRelation((open) => !open)}
-            >
-              <Plus />{addingRelation ? '收起' : '添加关联'}
+            <button type="button" className="button small" onClick={() => setAddingRelation((open) => !open)}>
+              <Plus />
+              {addingRelation ? '收起' : '添加关联'}
             </button>
           )}
         </div>
@@ -312,7 +337,10 @@ export function EventInspector({
               <button
                 type="button"
                 className={relKind === 'follows' ? 'selected' : ''}
-                onClick={() => { setRelKind('follows'); setRelTargetTaskId(''); }}
+                onClick={() => {
+                  setRelKind('follows');
+                  setRelTargetTaskId('');
+                }}
               >
                 演进自 (follows)
               </button>
@@ -330,16 +358,15 @@ export function EventInspector({
               placeholder="搜索目标事件…"
               aria-label="搜索关联目标事件"
             />
-            {relationEventsQuery.error && (
-              <p className="field-error">
-                加载目标事件失败，请稍后重试
-              </p>
-            )}
+            {relationEventsQuery.error && <p className="field-error">加载目标事件失败，请稍后重试</p>}
             <select
               className="priority-filter-select"
               aria-label="关联目标事件"
               value={relTargetEventId}
-              onChange={(e) => { setRelTargetEventId(e.target.value); setRelTargetTaskId(''); }}
+              onChange={(e) => {
+                setRelTargetEventId(e.target.value);
+                setRelTargetTaskId('');
+              }}
             >
               <option value="">选择目标事件…</option>
               {candidateEvents.map((ev) => (
@@ -367,7 +394,9 @@ export function EventInspector({
               >
                 <option value="">关联整个目标事件（不限具体任务）</option>
                 {targetTasks.map((t) => (
-                  <option key={t.id} value={t.id}>精确指向任务：{t.title}</option>
+                  <option key={t.id} value={t.id}>
+                    精确指向任务：{t.title}
+                  </option>
                 ))}
               </select>
             )}
@@ -399,7 +428,7 @@ export function EventInspector({
                 ? `${rel.sourceEventTitle} → 本事件`
                 : rel.targetTask
                   ? `${rel.targetTask.eventTitle} · ${rel.targetTask.title}`
-                  : rel.targetEvent?.title ?? '';
+                  : (rel.targetEvent?.title ?? '');
               return (
                 <div key={rel.id} className="relation-row">
                   <button type="button" className="relation-link" onClick={() => navigate(targetHref)}>
@@ -435,7 +464,9 @@ export function EventInspector({
             onSubmit={(event) => {
               event.preventDefault();
               if (commentText.trim()) {
-                onCreateEventComment(commentText.trim(), commentKind, () => setCommentText(''));
+                onCreateEventComment(commentText.trim(), commentKind, () =>
+                  setCommentText((current) => (current === commentText ? '' : current))
+                );
               }
             }}
           >
@@ -444,7 +475,11 @@ export function EventInspector({
                 <button
                   key={option.value}
                   type="button"
-                  className={commentKind === option.value ? `kind-pill kind-${option.value} selected` : `kind-pill kind-${option.value}`}
+                  className={
+                    commentKind === option.value
+                      ? `kind-pill kind-${option.value} selected`
+                      : `kind-pill kind-${option.value}`
+                  }
                   aria-pressed={commentKind === option.value}
                   onClick={() => setCommentKind(option.value)}
                 >

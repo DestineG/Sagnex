@@ -65,7 +65,7 @@ it("guards PATCH and enforces action CAS, ownership and exact restore membership
   try {
     expect(
       (await app.inject({ method: "GET", url: "/api/health" })).json().version,
-    ).toBe(12);
+    ).toBe(13);
     expect((await patch({ positions })).statusCode).toBe(428);
     expect(
       (

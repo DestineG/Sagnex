@@ -31,7 +31,7 @@ export function submitInspectorDraft<T extends { baseRevision: number }>(
           if (field === 'baseRevision') continue;
           const saved =
             updated && typeof updated === 'object' && Object.hasOwn(updated, field)
-              ? (Reflect.get(updated, field) ?? '')
+              ? (Reflect.get(updated, field) ?? (field === 'dueDate' ? null : ''))
               : undefined;
           if (current[field] === snapshot[field] || current[field] === saved) delete next[field];
         }

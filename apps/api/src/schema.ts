@@ -50,6 +50,7 @@ export const events = sqliteTable(
     check("events_layout_revision", sql`${table.layoutRevision} >= 1`),
   ],
 );
+export const dueDateColumn = "due_date TEXT NULL";
 export const nodeKindColumn =
   "node_kind TEXT NOT NULL DEFAULT 'task' CHECK(node_kind IN ('task','head'))";
 const modeColumn =

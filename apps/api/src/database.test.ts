@@ -83,9 +83,9 @@ describe("SQLite v10 migration", () => {
   it("rejects future versions before touching schema", () => {
     const file = path(),
       raw = new Database(file);
-    raw.pragma("user_version=13");
+    raw.pragma("user_version=14");
     raw.close();
-    expect(() => createDatabase(file)).toThrow("version 13");
+    expect(() => createDatabase(file)).toThrow("version 14");
     const check = new Database(file);
     expect(check.prepare("SELECT name FROM sqlite_master").all()).toEqual([]);
     check.close();
@@ -107,7 +107,7 @@ describe("SQLite v10 migration", () => {
     const upgraded = createDatabase(file),
       fresh = createDatabase(":memory:");
     try {
-      expect(upgraded.raw.pragma("user_version", { simple: true })).toBe(12);
+      expect(upgraded.raw.pragma("user_version", { simple: true })).toBe(13);
       for (const name of names) {
         const rows = upgraded.raw
           .prepare(
@@ -217,6 +217,7 @@ describe("SQLite v10 migration", () => {
         ],
       };
       s.importBackup(v3);
+      expect(s.task(t).dueDate).toBeNull();
       expect(s.getEvent(e).layoutMode).toBe("manual");
       const b = s.exportBackup();
       expect(b.comments[0]).toMatchObject({
@@ -272,13 +273,13 @@ it("repairs only exact v11 fingerprints and retains a migration audit", () => {
   }
   const before = s.exportBackup().taskLayouts;
   seed.raw.exec(
-    "DROP TABLE layout_instance; DROP TABLE layout_migration_v12; ALTER TABLE events DROP COLUMN layout_revision; ALTER TABLE events DROP COLUMN layout_mode; PRAGMA user_version=11",
+    "ALTER TABLE tasks DROP COLUMN due_date; DROP TABLE layout_instance; DROP TABLE layout_migration_v12; ALTER TABLE events DROP COLUMN layout_revision; ALTER TABLE events DROP COLUMN layout_mode; PRAGMA user_version=11",
   );
   seed.close();
   const upgraded = createDatabase(file);
   try {
     const store = new SagnexStore(upgraded);
-    expect(upgraded.raw.pragma("user_version", { simple: true })).toBe(12);
+    expect(upgraded.raw.pragma("user_version", { simple: true })).toBe(13);
     for (const [kind, id] of Object.entries(ids)) {
       const repaired = ["empty", "legacy", "stacked", "zero"].includes(kind);
       expect(store.getEvent(id).layoutMode).toBe(repaired ? "auto" : "manual");
@@ -353,7 +354,7 @@ it("keeps v11 intact and backed up when a task has no layout", () => {
     title: "missing",
   });
   seed.raw.exec(
-    "DROP TABLE layout_instance; DROP TABLE layout_migration_v12; ALTER TABLE events DROP COLUMN layout_revision; ALTER TABLE events DROP COLUMN layout_mode; DELETE FROM task_layouts; PRAGMA user_version=11",
+    "ALTER TABLE tasks DROP COLUMN due_date; DROP TABLE layout_instance; DROP TABLE layout_migration_v12; ALTER TABLE events DROP COLUMN layout_revision; ALTER TABLE events DROP COLUMN layout_mode; DELETE FROM task_layouts; PRAGMA user_version=11",
   );
   seed.close();
   expect(() => createDatabase(file)).toThrow("Invalid v11 layout data");
@@ -361,7 +362,7 @@ it("keeps v11 intact and backed up when a task has no layout", () => {
   const snapshot = new Database(
     join(
       directory,
-      readdirSync(directory).find((n) => n.startsWith("before-v12-"))!,
+      readdirSync(directory).find((n) => n.startsWith("before-v13-"))!,
     ),
     { readonly: true },
   );
@@ -388,5 +389,44 @@ it("keeps v11 intact and backed up when a task has no layout", () => {
     });
   } finally {
     check.close();
+  }
+});
+
+it.each([false, true])("S01 migrates v12 atomically, broken foreign key %s", (broken) => {
+  const file = path();
+  const seed = createDatabase(file);
+  const store = new SagnexStore(seed);
+  const event = store.createEvent({ title: "legacy" });
+  const task = store.createTask(event.id, { title: "old" });
+  store.transitionTask(task.id, { toStatus: "in_progress" });
+  seed.raw.exec("ALTER TABLE tasks DROP COLUMN due_date; PRAGMA user_version=12");
+  if (broken) {
+    seed.raw.pragma("foreign_keys=OFF");
+    seed.raw.exec("UPDATE tasks SET event_id='missing'");
+  }
+  const state = (db: Database.Database) => ["events", "task_layouts", "task_state_changes", "layout_instance"]
+    .map(table => db.prepare("SELECT * FROM " + table).all());
+  const before = state(seed.raw);
+  seed.close();
+  if (broken) expect(() => createDatabase(file)).toThrow("v12->v13 integrity");
+  else {
+    createDatabase(file).close();
+    const reopened = createDatabase(file);
+    expect(new SagnexStore(reopened).task(task.id)).toMatchObject({ status: "in_progress", dueDate: null });
+    reopened.close();
+  }
+  const dir = join(dirname(file), "backups");
+  const files = readdirSync(dir);
+  expect(files).toHaveLength(1);
+  expect(files[0]).toMatch(/^before-v13-\d+-/);
+  for (const [name, version] of [[file, broken ? 12 : 13], [join(dir, files[0]!), 12]] as const) {
+    const db = new Database(name, { readonly: true });
+    try {
+      expect(db.pragma("user_version", { simple: true })).toBe(version);
+      expect(db.pragma("integrity_check", { simple: true })).toBe("ok");
+      const columns = db.prepare("PRAGMA table_info(tasks)").all() as { name: string }[];
+      expect(columns.filter(c => c.name === "due_date")).toHaveLength(version === 13 ? 1 : 0);
+      expect(state(db)).toEqual(before);
+    } finally { db.close(); }
   }
 });

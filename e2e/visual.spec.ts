@@ -37,6 +37,11 @@ test('renders active cards and editor across desktop and mobile', async ({ page,
   await createEventWithTask(extraActiveTitles[0]!, 'in_progress');
   await createEventWithTask(extraActiveTitles[1]!, 'in_progress');
   await createEventWithTask(extraActiveTitles[2]!, 'paused');
+  // Activity and Focus are independent. Only the four cards under test are focused.
+  for (const eventId of createdEventIds) {
+    const response = await request.put('/api/focus', { data: { target: { type: 'event', eventId } } });
+    expect(response.status()).toBe(200);
+  }
   const planningTitle = `待规划事件-${Date.now()}`;
   await createEventWithTask(planningTitle, 'not_started');
   const betweenStepsTitle = `阶段间隔事件-${Date.now()}`;
@@ -99,10 +104,16 @@ test('renders active cards and editor across desktop and mobile', async ({ page,
   await page.goto(`/events/${event.id}?task=${third.id}`);
   await expect(page.locator('.inspector input').first()).toHaveValue('封面确认');
   await expect(page.locator('.canvas-minimap')).toBeVisible();
+  // The overlay drawer covers the minimap. Close it before pointer interaction.
+  await page.getByRole('button', { name: '收起详情' }).click();
+  await expect(page.locator('.inspector')).toHaveCount(0);
   await page.waitForTimeout(400);
   const minimapSvg = page.locator('.canvas-minimap-svg');
   const minimapNode = page.locator('.canvas-minimap-node').first();
-  expect((await minimapSvg.boundingBox())!.width).toBeGreaterThan(180);
+  await expect(page.locator('.canvas-minimap')).toHaveCSS('width', '156px');
+  await expect(page.locator('.canvas-minimap')).toHaveCSS('height', '100px');
+  expect(await minimapSvg.boundingBox()).toMatchObject({ width: 154, height: 98 });
+  await expect(minimapSvg).toHaveAttribute('viewBox', '0 0 156 100');
   expect((await minimapNode.boundingBox())!.width).toBeGreaterThan(10);
   const initialMinimapBox = (await minimapSvg.boundingBox())!;
   const initialFrameBox = (await page.getByTestId('minimap-viewport').boundingBox())!;
@@ -143,7 +154,7 @@ test('renders active cards and editor across desktop and mobile', async ({ page,
   expect(frameAfterDrag.width).toBeCloseTo(frameAfterPan.width, 1);
   await page.screenshot({ path: 'test-results/editor-desktop.png', fullPage: true });
   const canvasDownloadPromise = page.waitForEvent('download');
-  await page.getByRole('button', { name: '导出', exact: true }).click();
+  await page.getByRole('button', { name: '事件操作', exact: true }).click();
   await page.getByRole('button', { name: '画布 PNG' }).click();
   const canvasDownload = await canvasDownloadPromise;
   await canvasDownload.saveAs('test-results/event-canvas-export.png');

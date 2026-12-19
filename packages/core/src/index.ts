@@ -6,3 +6,5 @@ export * from './taskMove.js';
 export * from './focus.js';
 export * from './backup.js';
 export * from './backupRetention.js';
+
+export * from './due.js';

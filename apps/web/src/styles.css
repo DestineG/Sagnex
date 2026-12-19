@@ -1969,3 +1969,30 @@ fieldset.field { padding: 0; border: 0; }
 .canvas-notice details,.canvas-error details { max-height:40vh; overflow:auto; overflow-wrap:anywhere; }
 .canvas-notice button { background: var(--green-soft); border: 0; border-radius: 7px; color: inherit; cursor: pointer; padding: 5px; }
 .batch-tools button:disabled { opacity:.5; cursor:default; }
+
+.due-strip { margin: 0 36px 18px; padding: 8px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
+.due-strip header, .due-field, .due-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.due-strip header { color: var(--muted); font-size: 12px; padding: 0 6px 4px; }
+.due-strip h2 { color: var(--text); font-size: 14px; }
+.due-strip header button, .due-field button, .due-row { border: none; background: transparent; cursor: pointer; border-radius: 6px; }
+.due-strip header button, .due-field button { color: var(--green-strong); padding: 5px 6px; }
+.due-strip header button { margin-left: auto; }
+.due-row { width: 100%; display: grid; grid-template-columns: 96px minmax(0, 1fr) minmax(0, 24%) 140px; gap: 10px; align-items: center; padding: 6px; text-align: left; font-size: 13px; }
+.due-row strong, .due-event { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.due-row strong { font-weight: 500; }
+.due-row time { color: var(--green-strong); font-variant-numeric: tabular-nums; }
+.due-row time.past { color: var(--orange); }
+.due-event, .due-flags { color: var(--muted); font-size: 12px; }
+.due-flags { white-space: nowrap; text-align: right; }
+.due-field { margin-top: 10px; font-size: 13px; }
+.due-field .field { flex-basis: 100%; margin: 0; }
+.due-field .due-actions { gap: 2px; }
+.due-actions .due-preset { background: var(--subtle); }
+.due-strip button:hover, .due-field button:hover { background: var(--green-soft); }
+@media (max-width: 760px) {
+  .due-strip { margin-inline: 18px; padding: 6px; }
+  .due-row { grid-template-columns: 78px minmax(0, 1fr); gap: 2px 8px; min-height: 44px; }
+  .due-row time { white-space: nowrap; }
+  .due-event { grid-column: 2; }
+  .due-flags { grid-column: 2; text-align: left; }
+}

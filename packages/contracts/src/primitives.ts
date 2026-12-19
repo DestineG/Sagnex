@@ -1,4 +1,5 @@
 import { z } from 'zod';
+export const dueDateSchema = z.iso.date().refine(value => !value.startsWith('0000-'), 'Year must be 0001-9999');
 export const uuidSchema = z.string().uuid();
 export const revisionSchema = z.number().int().positive();
 export const taskStatusSchema = z.enum(['not_started', 'in_progress', 'paused', 'completed']);

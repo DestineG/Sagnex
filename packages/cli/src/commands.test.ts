@@ -9,7 +9,7 @@ const e = '11111111-1111-4111-8111-111111111111', t = '22222222-2222-4222-8222-2
 const task = { id: t, title: 'Task', eventId: e, revision: 3, archivedAt: null };
 const graph = { id: e, title: 'Event', revision: 2, kind: 'project', archivedAt: null, tasks: [task], dependencies: [] };
 function fixture() {
-  const methods = ['brief', 'listEvents', 'getEvent', 'getTask', 'search', 'review', 'timeline', 'createComment', 'transitionTask', 'getWorkspace', 'createTask', 'setFocus', 'removeFocus', 'planEvent', 'updateEvent', 'updateTask', 'archiveTask', 'createDependency', 'retireDependency', 'layoutAction', 'movePreview', 'moveApply', 'setRelation', 'removeRelation', 'listLabels', 'exportBackup', 'health', 'authStatus', 'probeDestructiveGuard'];
+  const methods = ['listTaskComments', 'brief', 'listEvents', 'getEvent', 'getTask', 'search', 'review', 'timeline', 'createComment', 'transitionTask', 'getWorkspace', 'createTask', 'setFocus', 'removeFocus', 'planEvent', 'updateEvent', 'updateTask', 'archiveTask', 'createDependency', 'retireDependency', 'layoutAction', 'movePreview', 'moveApply', 'setRelation', 'removeRelation', 'listLabels', 'exportBackup', 'health', 'authStatus', 'probeDestructiveGuard'];
   const mock = Object.fromEntries(methods.map(name => [name, vi.fn().mockResolvedValue({ id: t, revision: 3 })]));
   mock.getEvent!.mockImplementation(async (id: string) => ({ ...graph, id }));
   mock.getTask!.mockResolvedValue({ task, event: graph });
@@ -114,4 +114,36 @@ it('never combines stale file revisions with a newly fetched epoch', async () =>
   writeFileSync(file, JSON.stringify({ ...input, expectedEpoch: dep }));
   await run(['layout', e, '--file', file]);
   expect(mock.layoutAction!.mock.calls[0]![1]).toMatchObject({ intent: 'drag', epoch: dep, expectedLayoutRevision: 1 });
+});
+
+it('rejects --clear-due=false together with --due before writing', async () => {
+  const { run, mock } = fixture();
+  await expect(run(['task', 'edit', t, '--clear-due=false', '--due', '2027-01-19']))
+    .rejects.toMatchObject({ code: 'INVALID_ARGS' });
+  expect(mock.updateTask).not.toHaveBeenCalled();
+});
+
+it('S04 date arguments, fixed comments read and deduplicated brief cache', async () => {
+  const { mock, run } = fixture();
+  const dueDate = '2027-01-19';
+  await run(['task','add',e,'new','--due',dueDate]);
+  expect(mock.createTask).toHaveBeenCalledWith(e, expect.objectContaining({ dueDate }), expect.anything());
+  await run(['task','edit',t,'--clear-due','--expected-revision','3','--idempotency-key','clear']);
+  expect(mock.updateTask).toHaveBeenCalledWith(t, expect.objectContaining({ dueDate: null, expectedRevision: 3 }), { idempotencyKey: 'clear' });
+  for (const args of [['task','edit',t,'--clear-due','--due',dueDate], ['task','add',e,'new','--clear-due'],
+    ['task','comments',t,'--due',dueDate], ['task','comments','query'], ['task','edit',t,'--due','2027-02-29']])
+    await expect(run(args)).rejects.toThrow();
+  const comments = [{ taskId: t, content: 'new' }, { taskId: t, content: 'old' }];
+  mock.listTaskComments!.mockResolvedValue(comments);
+  expect(JSON.parse((await run(['task','comments',t])).text)).toEqual(comments);
+  expect(mock.listTaskComments).toHaveBeenCalledExactlyOnceWith(t);
+  const upcomingDue = { asOfDate: dueDate, total: 1, overdueTotal: 0,
+    items: [{ taskId: t, eventId: e, title: task.title, eventTitle: graph.title, dueDate, status: 'paused', blockerCount: 2 }] };
+  mock.getWorkspace!.mockResolvedValue({ upcomingDue });
+  mock.brief!.mockResolvedValue({ events: [], readyTasks: [task], workspace: { upcomingDue } });
+  expect(JSON.parse((await run(['focus','list'])).text).upcomingDue).toEqual(upcomingDue);
+  expect(JSON.parse((await run(['brief'])).text).workspace.upcomingDue).toEqual(upcomingDue);
+  const cache = (await run(['brief','--cache'])).text;
+  expect(cache.split(t)).toHaveLength(2);
+  expect(cache).toContain(dueDate + ' Task paused blocked ×2');
 });

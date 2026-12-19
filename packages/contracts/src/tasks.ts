@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { uuidSchema, revisionSchema, taskStatusSchema, taskNodeKindSchema } from './primitives.js';
+import { dueDateSchema, uuidSchema, revisionSchema, taskStatusSchema, taskNodeKindSchema } from './primitives.js';
 export const headProgressSchema = z.object({
   total: z.number().int().nonnegative(),
   notStarted: z.number().int().nonnegative(),
@@ -9,11 +9,15 @@ export const headProgressSchema = z.object({
   isDerived: z.boolean(),
   isStalled: z.boolean(),
 });
+export function validTaskDate(task: { nodeKind?: string; dueDate?: string | null }) {
+  return task.nodeKind !== 'head' || task.dueDate == null;
+}
 export const taskRecordSchema = z.object({
   id: uuidSchema,
   eventId: uuidSchema,
   title: z.string(),
   description: z.string(),
+  dueDate: dueDateSchema.nullish(),
   nodeKind: taskNodeKindSchema.optional(),
   status: taskStatusSchema,
   archivedAt: z.string().nullable(),
@@ -21,8 +25,8 @@ export const taskRecordSchema = z.object({
   updatedAt: z.string(),
   statusChangedAt: z.string(),
   revision: revisionSchema,
-});
-export const taskSchema = taskRecordSchema.extend({
+}).refine(validTaskDate, 'Head nodes cannot have a due date');
+export const taskSchema = taskRecordSchema.safeExtend({
   positionX: z.number().finite(),
   positionY: z.number().finite(),
   storedStatus: taskStatusSchema.optional(),

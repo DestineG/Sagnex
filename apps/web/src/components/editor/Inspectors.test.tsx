@@ -194,6 +194,57 @@ describe('TaskInspector & EventInspector field-level CAS drafts', () => {
       expect(save).toHaveBeenLastCalledWith({ title: entity.title, expectedRevision: entity.revision + 1 });
     }
   );
+  it.each(['title', 'dueDate'])('S05 queues an explicit clear behind %s across drawer switches', async field => {
+    vi.useFakeTimers();
+    const task = makeTask({ dueDate: '2027-01-31' });
+    const graph = makeGraph({ tasks: [task] });
+    let finish!: (value: unknown) => void;
+    const save = vi.fn().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce({ revision: 3, dueDate: null });
+    const first = drawer(graph, save);
+    if (field === 'title') {
+      fireEvent.change(screen.getByDisplayValue(task.title), { target: { value: 'new title' } });
+      await act(async () => { vi.advanceTimersByTime(601); });
+    } else {
+      fireEvent.click(screen.getByText(/截止 .*编辑/));
+      fireEvent.change(screen.getByLabelText('截止日期'), { target: { value: '2027-02-05' } });
+    }
+    expect(save).toHaveBeenCalledWith({ [field]: field === 'title' ? 'new title' : '2027-02-05', expectedRevision: 1 });
+    first.unmount();
+    drawer(makeGraph({ tasks: [makeTask({ id: 'other' })] }), save).unmount();
+    drawer(graph, save);
+    fireEvent.click(screen.getByText('清除'));
+    expect(screen.getByText('+ 设置日期')).toBeVisible();
+    expect(save).toHaveBeenCalledOnce();
+    await act(async () => finish({ revision: 2, dueDate: '2027-02-05' }));
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save).toHaveBeenLastCalledWith({ dueDate: null, expectedRevision: 2 });
+    expect(sessionStorage.getItem('sagnex:Task:' + task.id)).toBeNull();
+  });
+  it('S05 clamps Shanghai presets and keeps archived tasks and heads read-only for dates', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2028-01-30T17:00:00Z'));
+    const save = vi.fn().mockResolvedValue({ revision: 2 });
+    const first = drawer(makeGraph(), save);
+    fireEvent.click(screen.getByText('+ 设置日期'));
+    fireEvent.click(screen.getByText('取消'));
+    expect(save).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('+ 设置日期'));
+    await act(async () => { fireEvent.click(screen.getByText('1 个月后')); });
+    expect(save).toHaveBeenCalledWith({ dueDate: '2028-02-29', expectedRevision: 1 });
+    first.unmount();
+    for (const graph of [makeGraph({ archivedAt: now }), makeGraph({ tasks: [makeTask({ archivedAt: now })] })]) {
+      const empty = drawer(graph, save);
+      expect(empty.container.querySelector('.due-field')).toBeNull();
+      empty.unmount();
+      const dated = drawer({ ...graph, tasks: [{ ...graph.tasks[0]!, dueDate: '2028-02-29' }] }, save);
+      expect(screen.getByText('截止日期 2028-02-29')).toBeVisible();
+      expect(screen.queryByText('清除')).toBeNull();
+      dated.unmount();
+    }
+    const head = drawer(makeGraph({ tasks: [makeTask({ nodeKind: 'head' })] }), save);
+    expect(head.container.querySelector('.due-field')).toBeNull();
+  });
   it('retains newer edits from a reopened drawer while the previous save finishes', async () => {
     vi.useFakeTimers();
     const g = makeGraph();

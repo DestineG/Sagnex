@@ -1,6 +1,6 @@
 import type { Comment, EventSummary, FocusWorkspace, Task } from '@sagnex/contracts';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../api';
@@ -197,6 +197,55 @@ describe('ActivePage v10 Focus Workbench', () => {
         focused: true
       });
     });
+  });
+
+  it('S05 refreshes at Shanghai midnight and on resume, with no timer after unmount', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-31T15:59:59.500Z'));
+      const get = vi.spyOn(api, 'getFocus').mockResolvedValue({
+        projects: [], domainsAndCollections: [], practices: [], inboxEventId: null, inboxPendingCount: 0,
+        stalledProjectCount: 0, readyToArchiveProjectCount: 0, activeUnfocusedCount: 0,
+      });
+      const view = renderActivePage();
+      await act(async () => { await vi.advanceTimersByTimeAsync(450); });
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText('最近截止')).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+      expect(get).toHaveBeenCalledTimes(2);
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
+      expect(get).toHaveBeenCalledTimes(3);
+      view.unmount();
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(86401000);
+      expect(get).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([0, 3, 4, 15, 16])('S05 shows at most three of %i dates without governance or Focus', async total => {
+    vi.spyOn(api, 'getFocus').mockResolvedValue({
+      projects: [], domainsAndCollections: [], practices: [], inboxEventId: null, inboxPendingCount: 0,
+      stalledProjectCount: 0, readyToArchiveProjectCount: 0, activeUnfocusedCount: 0,
+      upcomingDue: { total, asOfDate: '2026-12-31', overdueTotal: 0,
+        items: Array.from({ length: Math.min(15,total) }, (_,i) => ({
+          taskId: String(i), eventId: 'project', title: '任务' + i, eventTitle: '计划',
+          status: 'not_started', dueDate: '2027-01-01', blockerCount: 0,
+        })) },
+    });
+    const { container } = renderActivePage();
+    expect(await screen.findByText('当前工作集为空')).toBeVisible();
+    expect(container.querySelector('.governance-strip')).toBeNull();
+    expect(container.querySelectorAll('.due-strip')).toHaveLength(total ? 1 : 0);
+    expect(container.querySelectorAll('.due-row')).toHaveLength(Math.min(total, 3));
+    if (total) expect(screen.getAllByText('2027-01-01')).toHaveLength(3);
+    const toggle = screen.queryByRole('button', { name: /展开 .* 项/ });
+    if (total <= 3) expect(toggle).toBeNull();
+    else {
+      fireEvent.click(toggle!);
+      expect(container.querySelectorAll('.due-row')).toHaveLength(Math.min(total,15));
+    }
   });
 
   it('shows empty guidance when no focus items exist', async () => {

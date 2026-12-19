@@ -1,7 +1,7 @@
 import { CliError } from '@sagnex/sdk/node';
 export interface ParsedArgs { positionals: string[]; flags: Record<string, string | boolean> }
-const values = new Set(['profile', 'url', 'token', 'ca-cert', 'ssh-host', 'config', 'priority', 'label', 'labels', 'search', 'file', 'color', 'icon', 'since', 'until', 'output', 'message', 'desc', 'title', 'kind', 'node-kind', 'summary', 'task', 'to', 'from', 'retire-reason', 'idempotency-key', 'expected-revision', 'mode', 'x', 'y', 'm', 'o', 'f']);
-const booleans = new Set(['all', 'cache', 'focused', 'archived', 'apply', 'restore', 'event', 'dry-run', 'force', 'json', 'help', 'h']);
+const values = new Set(['due', 'profile', 'url', 'token', 'ca-cert', 'ssh-host', 'config', 'priority', 'label', 'labels', 'search', 'file', 'color', 'icon', 'since', 'until', 'output', 'message', 'desc', 'title', 'kind', 'node-kind', 'summary', 'task', 'to', 'from', 'retire-reason', 'idempotency-key', 'expected-revision', 'mode', 'x', 'y', 'm', 'o', 'f']);
+const booleans = new Set(['clear-due', 'all', 'cache', 'focused', 'archived', 'apply', 'restore', 'event', 'dry-run', 'force', 'json', 'help', 'h']);
 export function parseArgv(argv: readonly string[]): ParsedArgs {
   const positionals: string[] = [], flags: ParsedArgs['flags'] = {};
   for (let i = 0; i < argv.length; i++) {

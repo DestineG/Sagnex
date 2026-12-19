@@ -38,7 +38,8 @@ it("takes an online snapshot, retains GFS buckets and releases the timer", async
     context = createDatabase(":memory:"),
     store = new SagnexStore(context),
     webdav = new WebDavService(context, store);
-  store.createEvent({ title: "snapshot" });
+  const event = store.createEvent({ title: "snapshot" });
+  store.createTask(event.id, { title: "due", dueDate: "2028-02-29" });
   const old = crypto.randomUUID();
   writeFileSync(join(directory, old + ".sqlite"), "old");
   writeFileSync(
@@ -55,7 +56,8 @@ it("takes an online snapshot, retains GFS buckets and releases the timer", async
     expect(snapshot.prepare("SELECT title FROM events").get()).toEqual({
       title: "snapshot",
     });
-    expect(snapshot.pragma("user_version", { simple: true })).toBe(12);
+    expect(snapshot.pragma("user_version", { simple: true })).toBe(13);
+    expect(snapshot.prepare("SELECT due_date FROM tasks").get()).toEqual({ due_date: "2028-02-29" });
     snapshot.close();
     vi.useFakeTimers();
     const scheduled = new BackupScheduler(context, directory, webdav, true, 1);

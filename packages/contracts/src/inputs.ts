@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { uuidSchema as id, layoutModeSchema, revisionSchema, eventKindSchema, eventPrioritySchema, taskStatusSchema, taskNodeKindSchema, commentKindSchema, focusTargetSchema, eventRelationKindSchema, taskSchema, dependencySchema, taskLayoutSchema, eventGraphSchema, taskMoveSchema } from './entities.js';
+import { dueDateSchema, validTaskDate, uuidSchema as id, layoutModeSchema, revisionSchema, eventKindSchema, eventPrioritySchema, taskStatusSchema, taskNodeKindSchema, commentKindSchema, focusTargetSchema, eventRelationKindSchema, taskSchema, dependencySchema, taskLayoutSchema, eventGraphSchema, taskMoveSchema } from './entities.js';
 const title = z.string().trim().min(1).max(160);
 const description = z.string().trim().max(2000);
 const expectedRevision = revisionSchema.optional();
@@ -7,9 +7,9 @@ export const createEventInputSchema = z.object({ title, description: description
 export const updateEventInputSchema = z.object({ title: title.optional(), description: description.optional(), kind: eventKindSchema.optional(), priority: eventPrioritySchema.optional(), summary: z.string().trim().max(20000).nullable().optional(), labelIds: z.array(id).optional(), archived: z.boolean().optional(), expectedRevision });
 const coordinate=z.number().finite().min(-10_000_000).max(10_000_000);
 const paired=(value:{positionX?:number;positionY?:number})=>(value.positionX===undefined)===(value.positionY===undefined);
-const taskInput = z.object({ title, description: description.default(''), nodeKind: taskNodeKindSchema.default('task'), positionX: coordinate.optional(), positionY: coordinate.optional(), expectedRevision });
-export const createTaskInputSchema=taskInput.refine(paired,"Both coordinates are required");
-export const updateTaskInputSchema = z.object({ title: title.optional(), description: description.optional(), nodeKind: taskNodeKindSchema.optional(), expectedRevision, expectedEventRevision: revisionSchema.optional() });
+const taskInput = z.object({ title, description: description.default(''), dueDate: dueDateSchema.nullish(), nodeKind: taskNodeKindSchema.default('task'), positionX: coordinate.optional(), positionY: coordinate.optional(), expectedRevision });
+export const createTaskInputSchema=taskInput.refine(validTaskDate, "Head nodes cannot have a due date").refine(paired,"Both coordinates are required");
+export const updateTaskInputSchema = z.object({ title: title.optional(), description: description.optional(), dueDate: dueDateSchema.nullish(), nodeKind: taskNodeKindSchema.optional(), expectedRevision, expectedEventRevision: revisionSchema.optional() }).refine(validTaskDate, "Head nodes cannot have a due date");
 export const archiveTaskInputSchema = z.object({ archived: z.boolean().default(true), expectedRevision });
 export const transitionTaskInputSchema = z.object({ toStatus: taskStatusSchema, confirmSoftDependencies: z.boolean().default(false), comment: z.string().trim().max(500).default(''), expectedRevision });
 export const transitionTaskResultSchema = z.object({ task: taskSchema, focusRemoved: z.boolean(), suggestedNextTasks: z.array(taskSchema) });
@@ -59,9 +59,10 @@ export type LayoutActionInput = z.input<typeof layoutActionInputSchema>;
 export type LayoutActionResult = z.infer<typeof layoutActionResultSchema>;
 export const copyEventInputSchema = z.object({ title, mode: z.enum(['shallow', 'deep']) });
 // Client-local task keys are resolved atomically by the server, never UUID guesses.
+export const planTaskInputSchema = taskInput.omit({ expectedRevision: true }).extend({ key: z.string().trim().min(1) }).refine(validTaskDate, "Head nodes cannot have a due date").refine(paired);
 export const planEventInputSchema = createEventInputSchema.extend({
   dryRun: z.boolean().default(false),
-  tasks: z.array(taskInput.omit({ expectedRevision: true }).extend({ key: z.string().trim().min(1) }).refine(paired)).default([]),
+  tasks: z.array(planTaskInputSchema).default([]),
   edges: z.array(z.object({ sourceKey: z.string(), targetKey: z.string() })).default([]),
   relations: z.array(z.union([
     z.object({ kind: eventRelationKindSchema, targetEventId: id }).strict(),

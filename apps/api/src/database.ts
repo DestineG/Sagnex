@@ -26,7 +26,7 @@ function backupBeforeMigration(
 ) {
   const dir = join(dirname(path), "backups");
   mkdirSync(dir, { recursive: true });
-  const file = join(dir, "before-v12-" + randomUUID() + ".sqlite");
+  const file = join(dir, "before-v13-" + Date.now() + "-" + randomUUID() + ".sqlite");
   raw.prepare("VACUUM INTO ?").run(file);
   const check = new Database(file, { readonly: true });
   try {
@@ -118,7 +118,7 @@ export function createDatabase(path: string): DatabaseContext {
   const raw = new Database(path);
   try {
     const version = raw.pragma("user_version", { simple: true }) as number;
-    if (version > 12)
+    if (version > 13)
       throw new Error(`Unsupported database version ${version}`);
     const exists = raw
       .prepare(
@@ -130,12 +130,12 @@ export function createDatabase(path: string): DatabaseContext {
       version !== 9 &&
       version !== 10 &&
       version !== 11 &&
-      version !== 12
+      version !== 12 && version !== 13
     )
       throw new Error(
         `Unsupported legacy database version ${version}; upgrade to v9 first`,
       );
-    if (exists && version < 12 && path !== ":memory:")
+    if (exists && version < 13 && path !== ":memory:")
       backupBeforeMigration(raw, path, version);
     if (!exists && version === 0) {
       raw.transaction(() => {
@@ -251,6 +251,15 @@ export function createDatabase(path: string): DatabaseContext {
     }
     if (raw.pragma("user_version", { simple: true }) === 11)
       migrateLayout(raw, path);
+    if (raw.pragma("user_version", { simple: true }) === 12) {
+      raw.transaction(() => {
+        raw.exec("ALTER TABLE tasks ADD COLUMN " + schema.dueDateColumn);
+        if ((raw.pragma("foreign_key_check") as unknown[]).length ||
+            raw.pragma("integrity_check", { simple: true }) !== "ok")
+          throw new Error("Migration v12->v13 integrity check failed");
+        raw.pragma("user_version = 13");
+      })();
+    }
     if (path !== ":memory:") raw.pragma("journal_mode = WAL");
     return {
       raw,

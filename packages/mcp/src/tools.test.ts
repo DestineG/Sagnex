@@ -141,3 +141,28 @@ describe('all fifteen tools', () => {
     finally { await consumer.close(); }
   });
 });
+
+it('S04 strictly validates date writes, preserves keys, reads upcomingDue', async () => {
+  const { client, mock } = fixture();
+  const dueDate = '2027-01-19';
+  const mutate = (input: object) => executeTool(client, 'sagnex_mutate_task', {
+    mutation: { action: 'update', taskId: t, input }, idempotencyKey: key,
+  });
+  for (const input of [{ dueDate: '2027-02-29' }, { dueDate, extra: true }, { nodeKind: 'head', dueDate }])
+    expect(await mutate(input)).toMatchObject({ isError: true });
+  expect(mock.updateTask).not.toHaveBeenCalled();
+  await mutate({ dueDate: null });
+  expect(mock.updateTask).toHaveBeenCalledWith(t, { dueDate: null }, expect.objectContaining({ idempotencyKey: key }));
+  const mutation = { action: 'add', eventId: e, input: { title: 'test', dueDate } };
+  expect(await executeTool(client, 'sagnex_mutate_task', { mutation })).toMatchObject({ isError: true });
+  await executeTool(client, 'sagnex_mutate_task', { mutation, idempotencyKey: key });
+  expect(mock.createTask).toHaveBeenCalledWith(e, expect.objectContaining({ dueDate }), expect.objectContaining({ idempotencyKey: key }));
+  const plan = { input: { title: 'test', tasks: [{ key: 't', title: 'first', dueDate }] }, idempotencyKey: key };
+  expect(toolSchemas.sagnex_plan_event.safeParse({
+    ...plan, input: { ...plan.input, tasks: [{ ...plan.input.tasks[0], extra: true }] },
+  }).success).toBe(false);
+  expect(toolSchemas.sagnex_plan_event.parse(plan).input.tasks[0]?.dueDate).toBe(dueDate);
+  const workspace = { upcomingDue: { asOfDate: dueDate, total: 0, overdueTotal: 0, items: [] } };
+  mock.brief!.mockResolvedValue({ workspace });
+  expect(await executeTool(client, 'sagnex_brief', {})).toMatchObject({ structuredContent: { workspace } });
+});

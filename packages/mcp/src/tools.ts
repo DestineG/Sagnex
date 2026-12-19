@@ -10,8 +10,8 @@ const comment = z.object({ target, content: z.string().trim().min(1).max(4000), 
 const relation = z.union([z.object({ kind: C.eventRelationKindSchema, targetEventId: ref }).strict(), z.object({ kind: z.literal('contributes_to'), targetTaskId: ref }).strict()]);
 const move = { sourceEventId: ref, targetEventId: ref, taskIds: z.array(ref).min(1) };
 const mutation = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('add'), eventId: ref, input: C.createTaskInputSchema.strict() }).strict(),
-  z.object({ action: z.literal('update'), taskId: ref, input: C.updateTaskInputSchema.strict() }).strict(),
+  z.object({ action: z.literal('add'), eventId: ref, input: C.createTaskInputSchema.strict().describe('Optional dueDate YYYY-MM-DD for ordinary tasks') }).strict(),
+  z.object({ action: z.literal('update'), taskId: ref, input: C.updateTaskInputSchema.strict().describe('Omit dueDate to keep it, pass null to clear') }).strict(),
   z.object({ action: z.literal('archive'), taskId: ref, input: C.archiveTaskInputSchema.strict().default({ archived: true }) }).strict(),
   z.object({ action: z.literal('add_dep'), eventId: ref, sourceTaskId: ref, targetTaskId: ref, expectedRevision: C.revisionSchema.optional() }).strict(),
   z.object({ action: z.literal('retire_dep'), dependencyId: C.uuidSchema, input: C.retireDependencyInputSchema.strict() }).strict(),
@@ -27,7 +27,7 @@ export const toolSchemas = {
   sagnex_transition_task: z.object({ taskId: ref, input: C.transitionTaskInputSchema.strict(), ...key }).strict(),
   sagnex_capture_inbox: z.object({ title: z.string().trim().min(1).max(160), description: z.string().trim().max(2000).optional(), eventId: ref.optional(), ...key }).strict(),
   sagnex_set_focus: z.object({ target, focused: z.boolean().default(true), scope: z.literal('all').optional(), ...key }).strict().refine(v => !v.scope || (!v.focused && v.target.type === 'event'), 'scope all requires an event target and focused false'),
-  sagnex_plan_event: z.object({ input: C.planEventInputSchema.safeExtend({ relations: z.array(relation).default([]) }).strict(), idempotencyKey: idempotencyKey.describe('Required unless input.dryRun is true; reuse the same stable action ID when retrying').optional() }).strict().refine(v => v.input.dryRun || v.idempotencyKey !== undefined, { path: ['idempotencyKey'], message: 'idempotencyKey is required unless input.dryRun is true' }),
+  sagnex_plan_event: z.object({ input: C.planEventInputSchema.safeExtend({ tasks: z.array(C.planTaskInputSchema.strict()).default([]), relations: z.array(relation).default([]) }).strict(), idempotencyKey: idempotencyKey.describe('Required unless input.dryRun is true; reuse the same stable action ID when retrying').optional() }).strict().refine(v => v.input.dryRun || v.idempotencyKey !== undefined, { path: ['idempotencyKey'], message: 'idempotencyKey is required unless input.dryRun is true' }),
   sagnex_update_event: z.object({ eventId: ref, input: C.updateEventInputSchema.strict(), ...key }).strict(),
   sagnex_mutate_task: z.object({ mutation, ...key }).strict(),
   sagnex_move_tasks_preview: z.object({ ...move, ...previewKey }).strict(),
@@ -36,7 +36,7 @@ export const toolSchemas = {
 };
 export type ToolName = keyof typeof toolSchemas;
 export const toolDescriptions: Record<ToolName, string> = {
-  sagnex_brief: 'Read the Focus workset (default) or all events and ready tasks.',
+  sagnex_brief: 'Read the Focus workset (default) or all events and ready tasks, with workspace.upcomingDue across events.',
   sagnex_query_events: 'Read a paginated event list or a complete event graph.',
   sagnex_get_task: 'Read a task with event, comments and historical changes.',
   sagnex_search: 'Search the server read model; follow the cursor for more results.',

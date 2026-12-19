@@ -15,7 +15,7 @@ export class SagnexClient {
     if (options?.idempotencyKey !== undefined && !options.idempotencyKey.trim()) throw new Error('Idempotency key must not be empty');
     return this.transport.request(path, { method, body, headers: options?.idempotencyKey === undefined ? undefined : { 'Idempotency-Key': options.idempotencyKey } });
   }
-  health() { return this.read<{ status: 'ok'; service: 'sagnex'; version: 12 }>('/api/health'); }
+  health() { return this.read<{ status: 'ok'; service: 'sagnex'; version: 13 }>('/api/health'); }
   authStatus() { return this.read<AuthStatus>('/api/auth/status'); }
   requestAuthCode(email: string, options?: WriteOptions) { return this.write<{ ok: true; expiresAt: string }>('/api/auth/request-code', 'POST', { email }, options); }
   verifyAuth(email: string, code: string, options?: WriteOptions) { return this.write<AuthStatus>('/api/auth/verify', 'POST', { email, code }, options); }

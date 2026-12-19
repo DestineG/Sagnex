@@ -998,9 +998,11 @@ function Editor({
       value
     }: {
       id: string;
-      value: { title?: string; description?: string; expectedRevision?: number };
+      value: Parameters<typeof api.updateTask>[1];
     }) => api.updateTask(id, value),
-    onSuccess: refresh,
+    onSuccess: async (_, { id }) => {
+      await Promise.all([refresh(), queryClient.invalidateQueries({ queryKey: ['task-redirect', id] })]);
+    },
     onError: (cause) => {
       if (cause instanceof ApiError && cause.code === 'REVISION_CONFLICT') {
         void queryClient.invalidateQueries({ queryKey: ['event', graph.id] });

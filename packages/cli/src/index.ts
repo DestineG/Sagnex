@@ -11,7 +11,9 @@ const help = `Sagnex v10
   show <event>
   focus list | add <event> [--task <task>] | rm <event> [--task <task>] [--all]
   done|start|pause <task> [--force] [-m <comment>]
-  task add <event> <title> | edit <task> | archive <task> [--restore]
+  task add <event> <title> [--due YYYY-MM-DD]
+  task edit <task> [--due YYYY-MM-DD | --clear-due]
+  task comments <task-uuid> | task archive <task> [--restore]
   task move <task1,task2,...> --to <event> [--from <event>] [--apply] [--retire-reason <reason>]
   comment <target> <content> [--kind note|decision|milestone] [--event]
   relation add <event> <follows|contributes_to> <target> [--task] | rm <id>

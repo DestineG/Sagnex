@@ -4,6 +4,7 @@ import {
 } from "@sagnex/core/layout";
 import * as C from "@sagnex/contracts";
 import {
+  upcomingDue, shanghaiDate,
   calculateEventExecution,
   collectFocusWorkspace,
   validateTaskTransition,
@@ -427,6 +428,7 @@ export class SagnexStore {
       title: p.title,
       description: p.description,
       nodeKind: p.nodeKind,
+      dueDate: p.dueDate ?? null,
       status: "not_started",
       archivedAt: null,
       createdAt: at,
@@ -463,8 +465,10 @@ export class SagnexStore {
     const { expectedRevision: _, expectedEventRevision: _e, ...values } = p;
     void _;
     void _e;
+    const changes = Object.fromEntries(Object.entries(values).filter(([, value]) => value !== undefined));
+    C.taskRecordSchema.parse({ ...t, ...changes });
     this.update("tasks", id, {
-      ...values,
+      ...changes,
       revision: t.revision + 1,
       updatedAt: now(),
     });
@@ -934,6 +938,7 @@ export class SagnexStore {
         !e.archivedAt,
     );
     return {
+      upcomingDue: upcomingDue(events, tasks, deps, shanghaiDate()),
       projects: groups.projects.map(enrich),
       domainsAndCollections: groups.domainsAndCollections.map(enrich),
       practices: groups.practices.map(enrich),
@@ -1310,7 +1315,7 @@ export class SagnexStore {
     this.update("events", event.id, { layoutMode: source.layoutMode });
     const ids = new Map<string, string>();
     for (const t of source.tasks.filter((t) => !t.archivedAt)) {
-      const copyId = this.insertTask(event.id, t, true);
+      const copyId = this.insertTask(event.id, { ...t, dueDate: p.mode === "deep" ? t.dueDate : null }, true);
       ids.set(t.id, copyId);
       if (p.mode === "deep") {
         this.update("tasks", copyId, {

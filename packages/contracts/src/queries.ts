@@ -1,9 +1,20 @@
 import { z } from 'zod';
-import { eventSummarySchema, taskSchema, commentSchema, stateChangeSchema, taskMoveSchema, hydratedEventRelationSchema, eventRefSchema, taskRefSchema, eventKindSchema, projectExecutionStatusSchema, eventActivityStateSchema, eventPrioritySchema, focusItemSchema, uuidSchema } from './entities.js';
+import { dueDateSchema, eventSummarySchema, taskSchema, commentSchema, stateChangeSchema, taskMoveSchema, hydratedEventRelationSchema, eventRefSchema, taskRefSchema, eventKindSchema, projectExecutionStatusSchema, eventActivityStateSchema, eventPrioritySchema, focusItemSchema, uuidSchema } from './entities.js';
 export const nonNegativeIntSchema = z.number().int().nonnegative();
 const references = { referencedEvents: z.array(eventRefSchema), referencedTasks: z.array(taskRefSchema) };
 export const focusEventGroupSchema = z.object({ event: eventSummarySchema, focusItems: z.array(focusItemSchema), tasks: z.array(taskSchema), latestComments: z.array(commentSchema), blockers: z.array(z.object({ taskId: uuidSchema, prerequisites: z.array(taskSchema) })) });
-export const focusWorkspaceSchema = z.object({ projects: z.array(focusEventGroupSchema), domainsAndCollections: z.array(focusEventGroupSchema), practices: z.array(focusEventGroupSchema), inboxEventId: uuidSchema.nullable(), readyToArchiveProjectCount: nonNegativeIntSchema, inboxPendingCount: z.number().int().nonnegative(), stalledProjectCount: z.number().int().nonnegative(), activeUnfocusedCount: z.number().int().nonnegative() });
+export const upcomingDueSchema = z.object({
+  asOfDate: dueDateSchema,
+  total: nonNegativeIntSchema,
+  overdueTotal: nonNegativeIntSchema,
+  items: z.array(z.object({
+    taskId: uuidSchema, eventId: uuidSchema, title: z.string(), eventTitle: z.string(),
+    dueDate: dueDateSchema, status: z.enum(['not_started', 'in_progress', 'paused']),
+    blockerCount: nonNegativeIntSchema,
+  })).max(15),
+}).refine(v => v.items.length === Math.min(v.total, 15) && v.overdueTotal <= v.total);
+export type UpcomingDue = z.infer<typeof upcomingDueSchema>;
+export const focusWorkspaceSchema = z.object({ upcomingDue: upcomingDueSchema.optional(), projects: z.array(focusEventGroupSchema), domainsAndCollections: z.array(focusEventGroupSchema), practices: z.array(focusEventGroupSchema), inboxEventId: uuidSchema.nullable(), readyToArchiveProjectCount: nonNegativeIntSchema, inboxPendingCount: z.number().int().nonnegative(), stalledProjectCount: z.number().int().nonnegative(), activeUnfocusedCount: z.number().int().nonnegative() });
 export const briefResponseSchema = z.object({ mode: z.enum(['focus', 'all']), events: z.array(eventSummarySchema), readyTasks: z.array(taskSchema), workspace: focusWorkspaceSchema, cursor: z.string().nullable() });
 const window = { since: z.string(), until: z.string(), cursor: z.string().nullable() };
 export const reviewDigestResponseSchema = z.object({ ...window, ...references, completedTasks: z.array(taskSchema), comments: z.array(commentSchema), stateChanges: z.array(stateChangeSchema), moves: z.array(taskMoveSchema), readyToArchiveProjects: z.array(eventSummarySchema), stalledProjects: z.array(eventSummarySchema) });

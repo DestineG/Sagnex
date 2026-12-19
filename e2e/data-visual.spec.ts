@@ -43,6 +43,7 @@ test('keeps both backup modules visible when the remote directory is empty', asy
   await page.goto('/data');
   await expect(page.getByRole('heading', { name: '最新备份' })).toBeVisible();
   await expect(page.getByText('还没有最新备份')).toBeVisible();
-  await expect(page.getByRole('heading', { name: '版本备份' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '手工里程碑', exact: true })).toBeVisible();
+  await expect(page.getByRole('textbox', { name: '版本名称' })).toBeVisible();
   await expect(page.getByText('还没有版本备份')).toBeVisible();
 });

@@ -15,8 +15,13 @@ function since(value: string): string {
 export async function cmdBrief(client: SagnexClient, options: { all?: boolean; cache?: boolean } = {}): Promise<CommandOutput> {
   const data = await client.brief({ mode: options.all ? 'all' : 'focus' });
   if (!options.cache) return output(data);
-  const lines = [`Sagnex ${data.mode} · ${data.events.length} events`, ...data.readyTasks.slice(0, 8).map(t => `[ ] ${t.title.replace(/[\r\n]+/g, ' ')} {eventId:${t.eventId}, taskId:${t.id}}`), `Inbox pending: ${data.workspace.inboxPendingCount}`, `Ready to archive: ${data.workspace.readyToArchiveProjectCount}`, `More: ${data.cursor ? 'use brief pagination via SDK' : 'none'}`];
-  if (lines.length < 5) lines.splice(1, 0, 'Ready tasks: none');
+  const dates = new Map(data.workspace.upcomingDue?.items.map(t => [t.taskId, t]));
+  const lines = [`Sagnex ${data.mode} · ${data.events.length} events`, ...data.readyTasks.filter(t => !dates.has(t.id)).slice(0, Math.max(0, 8 - dates.size)).map(t => `[ ] ${t.title.replace(/[\r\n]+/g, ' ')} {eventId:${t.eventId}, taskId:${t.id}}`), `Inbox pending: ${data.workspace.inboxPendingCount}`, `Ready to archive: ${data.workspace.readyToArchiveProjectCount}`, `More: ${data.cursor ? 'use brief pagination via SDK' : 'none'}`];
+  if (!dates.size && lines.length < 5) lines.splice(1, 0, 'Ready tasks: none');
+  for (const t of [...dates.values()].slice(0, 8)) {
+    const flags = [t.status === 'paused' && 'paused', t.blockerCount && 'blocked ×' + t.blockerCount].filter(Boolean);
+    lines.push(['Due', t.dueDate, t.title.replace(/[\r\n]+/g, ' '), ...flags, '{eventId:' + t.eventId + ', taskId:' + t.taskId + '}'].join(' '));
+  }
   return output(data, lines.join('\n'));
 }
 export async function cmdDone(client: SagnexClient, taskRef: string, options: { force?: boolean; comment?: string; expectedRevision?: number } = {}, write?: WriteOptions) {
@@ -27,6 +32,10 @@ export async function cmdDone(client: SagnexClient, taskRef: string, options: { 
 export async function executeCommand(client: SagnexClient, parsed: ParsedArgs): Promise<CommandOutput> {
   const { positionals: p, flags: f } = parsed;
   const s = (name: string) => stringFlag(f, name);
+  if ((f.due !== undefined && (p[0] !== 'task' || !['add', 'edit'].includes(p[1]!) || f['clear-due'] !== undefined)) ||
+      (f['clear-due'] !== undefined && (p[0] !== 'task' || p[1] !== 'edit')))
+    throw new CliError('Use --due YYYY-MM-DD on task add/edit or --clear-due alone on task edit', 2, 'INVALID_ARGS');
+  const dueDate = f['clear-due'] ? null : s('due');
   const arg = (index: number, usage: string) => required(p[index], usage);
   const write: WriteOptions = { idempotencyKey: s('idempotency-key') };
   const expectedRevision = s('expected-revision') === undefined ? undefined : C.revisionSchema.parse(Number(s('expected-revision')));
@@ -67,7 +76,11 @@ export async function executeCommand(client: SagnexClient, parsed: ParsedArgs): 
       return output(await client.updateEvent(e.id, C.updateEventInputSchema.parse({ title: s('title'), description: s('desc'), kind: s('kind'), priority: s('priority'), summary: s('summary'), labelIds: s('labels') === undefined ? undefined : await labelIds(s('labels')!), expectedRevision }), write));
     }
     case 'task': {
-      if (p[1] === 'add') return output(await client.createTask((await event(2)).id, C.createTaskInputSchema.parse({ title: required(p.slice(3).join(' '), 'task add <event> <title>'), description: s('desc'), nodeKind: s('node-kind'), positionX: s('x') === undefined ? undefined : Number(s('x')), positionY: s('y') === undefined ? undefined : Number(s('y')), expectedRevision }), write));
+      if (p[1] === 'comments') {
+        if (p.length !== 3) throw new CliError('task comments <task-uuid>', 2, 'INVALID_ARGS');
+        return output(await client.listTaskComments(C.uuidSchema.parse(p[2])));
+      }
+      if (p[1] === 'add') return output(await client.createTask((await event(2)).id, C.createTaskInputSchema.parse({ title: required(p.slice(3).join(' '), 'task add <event> <title>'), description: s('desc'), dueDate, nodeKind: s('node-kind'), positionX: s('x') === undefined ? undefined : Number(s('x')), positionY: s('y') === undefined ? undefined : Number(s('y')), expectedRevision }), write));
       if (p[1] === 'move') {
         const refs = arg(2, 'task move <task1,task2,...> --to <event>').split(',');
         const tasks = await Promise.all(refs.map(q => resolveTask(client, q, s('from'))));
@@ -80,8 +93,8 @@ export async function executeCommand(client: SagnexClient, parsed: ParsedArgs): 
         return output(await client.moveApply(C.moveTasksApplyInputSchema.parse({ ...input, planHash: preview.planHash, expectedSourceRevision: preview.sourceRevision, expectedTargetRevision: preview.targetRevision, retireDependencyIds: preview.boundaryDependencies.map(d => d.dependency.id), retirementReason: s('retire-reason') }), write));
       }
       if (p[1] === 'archive') return output(await client.archiveTask((await task(2)).id, { archived: f.restore !== true, expectedRevision }, write));
-      if (p[1] === 'edit') return output(await client.updateTask((await task(2)).id, C.updateTaskInputSchema.parse({ title: s('title'), description: s('desc'), nodeKind: s('node-kind'), expectedRevision }), write));
-      throw new CliError('task add | edit | archive | move', 2, 'INVALID_ARGS');
+      if (p[1] === 'edit') return output(await client.updateTask((await task(2)).id, C.updateTaskInputSchema.parse({ title: s('title'), description: s('desc'), dueDate, nodeKind: s('node-kind'), expectedRevision }), write));
+      throw new CliError('task comments | add | edit | archive | move', 2, 'INVALID_ARGS');
     }
     case 'relation': {
       if (p[1] === 'rm') { const relationId = C.uuidSchema.parse(arg(2, 'relation rm <id>')); await client.removeRelation(relationId, write); return output({ removed: relationId }); }

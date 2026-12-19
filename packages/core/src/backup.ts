@@ -5,7 +5,7 @@ export function adaptBackupV3ToV4(input: BackupEnvelopeV3 | unknown): BackupEnve
   return {
     schemaVersion: 4, exportedAt: v3.exportedAt, labels: v3.labels, eventLabels: v3.eventLabels,
     events: v3.events.map(e => ({ ...e, kind: 'project', summary: null, revision: 1 })),
-    tasks: v3.tasks.map(t => ({ id: t.id, eventId: t.eventId, title: t.title, description: t.description, nodeKind: 'task' as const, status: t.status, createdAt: t.createdAt, updatedAt: t.updatedAt, statusChangedAt: t.statusChangedAt, archivedAt: null, revision: 1 })),
+    tasks: v3.tasks.map(t => ({ id: t.id, eventId: t.eventId, title: t.title, description: t.description, dueDate: null, nodeKind: 'task' as const, status: t.status, createdAt: t.createdAt, updatedAt: t.updatedAt, statusChangedAt: t.statusChangedAt, archivedAt: null, revision: 1 })),
     taskLayouts: v3.tasks.map(t => ({ taskId: t.id, x: t.positionX, y: t.positionY })),
     dependencies: v3.dependencies.map(d => ({ id: d.id, sourceTaskId: d.sourceTaskId, targetTaskId: d.targetTaskId, createdAt: d.createdAt, retiredAt: null, retirementReason: null })),
     taskStateChanges: v3.stateChanges.map(s => ({ ...s, eventIdAtRecord: null })),

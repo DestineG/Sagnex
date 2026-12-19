@@ -1,3 +1,5 @@
+import { addCalendarDays, shanghaiDate } from '@sagnex/core';
+import { dueDateSchema } from '@sagnex/contracts';
 import { isSavingField, submitInspectorDraft, useInspectorDraft } from './useInspectorDraft';
 import type { Comment, CommentKind, EventGraph, StateChange, Task, TaskNodeKind, TaskStatus } from '@sagnex/contracts';
 import { Archive, ArchiveRestore, Bookmark, Check, MoveRight, Pause, Pin, PinOff, Play, Send, X } from 'lucide-react';
@@ -6,6 +8,7 @@ import { ApiError, commentKindText, formatDate, taskStatusText } from '../../api
 import { EmojiTextInput } from '../EmojiTextInput';
 
 interface TaskDraft {
+  dueDate?: string | null;
   title?: string;
   description?: string;
   baseRevision: number;
@@ -21,6 +24,7 @@ interface TaskInspectorProps {
   onUpdate: (value: {
     title?: string;
     description?: string;
+    dueDate?: string | null;
     nodeKind?: TaskNodeKind;
     expectedRevision?: number;
     expectedEventRevision?: number;
@@ -68,7 +72,8 @@ export function TaskInspector({
 }: TaskInspectorProps) {
   const draftKey = 'sagnex:Task:' + task.id;
   const [draft, setDraft] = useInspectorDraft<TaskDraft | null>(draftKey, null);
-  const [conflictMessage, setConflictMessage] = useState('');
+  const [conflictMessage, setConflictMessage] = useInspectorDraft(draftKey + ':conflict', '');
+  const [editingDate, setEditingDate] = useState(false);
   const [statusComment, setStatusComment] = useInspectorDraft(draftKey + ':status', '');
   const [comment, setComment] = useInspectorDraft(draftKey + ':comment', '');
   const [commentKind, setCommentKind] = useInspectorDraft<CommentKind>(draftKey + ':kind', 'note');
@@ -78,6 +83,11 @@ export function TaskInspector({
   }, [onUpdate]);
 
   const readOnly = Boolean(graph.archivedAt || task.archivedAt);
+  const dueDate = !readOnly && draft?.dueDate !== undefined ? draft.dueDate : task.dueDate;
+  function selectDate(value: string | null) {
+    setEditingDate(false);
+    patchDraft({ dueDate: value });
+  }
   const title = draft?.title ?? task.title;
   const description = draft?.description ?? task.description;
 
@@ -87,8 +97,7 @@ export function TaskInspector({
     draft?.description !== undefined && (draft.description !== task.description || draft.baseRevision > task.revision);
   const hasDirtyFields = hasDirtyTitle || hasDirtyDescription;
 
-  function patchDraft(patch: Partial<Pick<TaskDraft, 'title' | 'description'>>) {
-    setConflictMessage('');
+  function patchDraft(patch: Partial<Pick<TaskDraft, 'title' | 'description' | 'dueDate'>>) {
     setDraft((current) => {
       const next: TaskDraft = {
         baseRevision: current?.baseRevision ?? task.revision,
@@ -103,21 +112,46 @@ export function TaskInspector({
         next.baseRevision <= task.revision
       )
         delete next.description;
-      if (next.title === undefined && next.description === undefined) return null;
+      if (next.dueDate === (task.dueDate ?? null) && !isSavingField(draftKey, 'dueDate') && next.baseRevision <= task.revision)
+        delete next.dueDate;
+      if (next.title === undefined && next.description === undefined && next.dueDate === undefined) return null;
       return next;
     });
   }
 
   useEffect(() => {
-    if (readOnly || !draft || !hasDirtyFields || conflictMessage) return;
+    if (readOnly || !draft || conflictMessage) return;
+    // A date change is immediate. Leave text fields in the debounced queue.
+    if (draft.dueDate !== undefined && task.nodeKind !== 'head') {
+      const { baseRevision, dueDate } = draft;
+      // A reload can interrupt the response after the server has accepted the date.
+      if (dueDate === (task.dueDate ?? null) && baseRevision <= task.revision && !isSavingField(draftKey, 'dueDate')) {
+        setDraft(current => {
+          if (!current || current.dueDate !== dueDate) return current;
+          const next = { ...current };
+          delete next.dueDate;
+          return next.title === undefined && next.description === undefined ? null : next;
+        });
+        return;
+      }
+      submitInspectorDraft<TaskDraft>(draftKey, { baseRevision, dueDate },
+        () => onUpdateRef.current({ dueDate, expectedRevision: baseRevision }),
+        setDraft, () => setConflictMessage(''), cause => {
+          if (cause instanceof ApiError && cause.code === 'REVISION_CONFLICT')
+            setConflictMessage('检测到外部更新（版本冲突），已停止自动覆盖本地草稿。');
+        });
+      return;
+    }
+    if (!hasDirtyFields) return;
     if (draft.title !== undefined && !draft.title.trim()) return;
-    const payload: { title?: string; description?: string; expectedRevision: number } = {
+    const payload: { title?: string; description?: string; dueDate?: string | null; expectedRevision: number } = {
       expectedRevision: draft.baseRevision
     };
     if (hasDirtyTitle && draft.title !== undefined) payload.title = draft.title.trim();
     if (hasDirtyDescription && draft.description !== undefined) payload.description = draft.description;
 
-    const snapshot = { ...draft };
+    const snapshot: TaskDraft = { ...draft };
+    delete snapshot.dueDate;
     const timer = window.setTimeout(() => {
       submitInspectorDraft(
         draftKey,
@@ -133,14 +167,15 @@ export function TaskInspector({
       );
     }, 600);
     return () => window.clearTimeout(timer);
-  }, [conflictMessage, draft, draftKey, hasDirtyDescription, hasDirtyFields, hasDirtyTitle, readOnly, setDraft]);
+  }, [conflictMessage, draft, draftKey, hasDirtyDescription, hasDirtyFields, hasDirtyTitle, readOnly, setDraft, setConflictMessage, task.nodeKind, task.revision, task.dueDate]);
 
   function forceOverwriteLatest() {
     if (!draft) return;
-    const payload: { title?: string; description?: string; expectedRevision: number } = {
+    const payload: { title?: string; description?: string; dueDate?: string | null; expectedRevision: number } = {
       expectedRevision: task.revision
     };
     if (draft.title !== undefined && draft.title.trim()) payload.title = draft.title.trim();
+    if (draft.dueDate !== undefined && task.nodeKind !== 'head') payload.dueDate = draft.dueDate;
     if (draft.description !== undefined) payload.description = draft.description;
     submitInspectorDraft(
       draftKey,
@@ -262,13 +297,14 @@ export function TaskInspector({
                   <button
                     type="button"
                     className={isHead ? 'selected' : ''}
-                    disabled={kindPending}
+                    disabled={kindPending || Boolean(dueDate || task.dueDate)}
                     onClick={() => switchNodeKind('head')}
                   >
                     <Bookmark />
                     头节点
                   </button>
                 </div>
+                {(dueDate || task.dueDate) && <p className="muted">请先清除截止日期，再切换为头节点。</p>}
                 {isDerivedHead && (
                   <p className="muted">
                     切回普通任务后，将恢复其原存储状态「{taskStatusText[task.storedStatus ?? 'not_started']}
@@ -285,9 +321,12 @@ export function TaskInspector({
           )}
         </div>
         {task.archivedAt && <p className="module-notice error">该任务已软归档，恢复后可继续推进或编辑。</p>}
-        {conflictMessage && (
+        {!readOnly && conflictMessage && (
           <div className="error-banner conflict-banner" role="alert">
             <p>{conflictMessage}</p>
+            {!isHead && draft?.dueDate !== undefined && (
+              <p>截止日期：本地{draft.dueDate ?? '已清除'}，服务端 {task.dueDate ?? '未设置'}。</p>
+            )}
             <div className="conflict-actions">
               <button
                 type="button"
@@ -318,6 +357,30 @@ export function TaskInspector({
             disabled={readOnly}
           />
         </label>
+        {!isHead && (readOnly ? dueDate && <p className="due-field">截止日期 {dueDate}</p> :
+          <div className="due-field">
+            {editingDate ? <>
+              <label className="field compact">
+                <span>截止日期</span>
+                <input type="date" min="0001-01-01" max="9999-12-31" autoFocus defaultValue={dueDate ?? ''}
+                  onChange={event => {
+                    const value = event.target.value;
+                    if (dueDateSchema.safeParse(value).success) selectDate(value);
+                    else if (!value && !event.target.validity.badInput && dueDate) selectDate(null);
+                  }} />
+              </label>
+              <div className="due-actions">
+                {([3, 7, 'month'] as const).map((step, index) =>
+                  <button type="button" className="due-preset" key={step} onClick={() => selectDate(addCalendarDays(shanghaiDate(), step))}>
+                    {['3 天后', '1 周后', '1 个月后'][index]}
+                  </button>)}
+                <button type="button" onClick={() => setEditingDate(false)}>取消</button>
+              </div>
+            </> : <button type="button" onClick={() => setEditingDate(true)}>
+              {dueDate ? '截止 ' + dueDate + ' · 编辑' : '+ 设置日期'}
+            </button>}
+            {dueDate && <button type="button" onClick={() => selectDate(null)}>清除</button>}
+          </div>)}
         {(
           [
             ['所属主题', incomingTopics, false],

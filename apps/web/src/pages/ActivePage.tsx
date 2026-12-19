@@ -1,4 +1,5 @@
-import type { Comment, EventSummary, FocusEventGroup, Task, TaskStatus } from '@sagnex/contracts';
+import { addCalendarDays, dayDifference, shanghaiDate } from '@sagnex/core';
+import type { UpcomingDue, Comment, EventSummary, FocusEventGroup, Task, TaskStatus } from '@sagnex/contracts';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toBlob } from 'html-to-image';
 import {
@@ -19,7 +20,7 @@ import {
   Sparkles,
   X
 } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   api,
@@ -338,6 +339,41 @@ function PracticeFocusTile({
   );
 }
 
+function DueStrip({ due }: { due: UpcomingDue }) {
+  const navigate = useNavigate();
+  const [expanded, setExpanded] = useState(false);
+  const { total, items, asOfDate } = due;
+  const remaining = total - items.length;
+  const past = due.overdueTotal - items.filter(item => item.dueDate < asOfDate).length;
+  return (
+    <section className="due-strip" aria-label="最近截止">
+      <header>
+        <h2>最近截止</h2><span>{total} 项</span>
+        {remaining > 0 && <span>另有 {remaining} 项未列，其中 {past} 项逾期</span>}
+        {total > 3 && <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          {expanded ? '收起' : '展开 ' + items.length + ' 项'}
+        </button>}
+      </header>
+      {items.slice(0, expanded ? 15 : 3).map(item => {
+        const delta = dayDifference(item.dueDate, asOfDate);
+        const date = item.dueDate.startsWith(asOfDate.slice(0, 4)) ? item.dueDate.slice(5) : item.dueDate;
+        return <button key={item.taskId} type="button" className="due-row"
+          onClick={() => navigate('/events/' + item.eventId + '?task=' + item.taskId, { state: { returnTo: '/' } })}>
+          <time dateTime={item.dueDate} title={item.dueDate} className={delta < 0 ? 'past' : ''}>
+            {delta < 0 ? '已过 ' + -delta + ' 天' : delta === 0 ? '今天' : date}
+          </time>
+          <strong>{item.title}</strong>
+          <span className="due-event">{item.eventTitle}</span>
+          {(item.status === 'paused' || item.blockerCount > 0) && <span className="due-flags">
+            {item.status === 'paused' && '暂停 '}
+            {item.blockerCount > 0 && '前置未完成 ×' + item.blockerCount}
+          </span>}
+        </button>;
+      })}
+    </section>
+  );
+}
+
 export function ActivePage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -353,6 +389,28 @@ export function ActivePage() {
     refetchOnMount: 'always'
   });
   const workspace = focusQuery.data;
+  useEffect(() => {
+    let timer: number;
+    function refresh() {
+      void queryClient.invalidateQueries({ queryKey: ['focus'] });
+      schedule();
+    }
+    function schedule() {
+      window.clearTimeout(timer);
+      const now = new Date();
+      const next = addCalendarDays(shanghaiDate(now), 1);
+      timer = window.setTimeout(refresh, Date.parse(next + 'T00:00:00+08:00') - now.getTime() + 100);
+    }
+    function resume() {
+      if (document.visibilityState === 'visible') refresh();
+    }
+    schedule();
+    document.addEventListener('visibilitychange', resume);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', resume);
+    };
+  }, [queryClient]);
   const { data: labels = [] } = useQuery({ queryKey: ['labels'], queryFn: api.listLabels });
   const unfocusedQuery = useInfiniteQuery({
     queryKey: ['events', 'active-unfocused'],
@@ -575,6 +633,8 @@ export function ActivePage() {
           )}
         </aside>
       )}
+
+      {workspace?.upcomingDue && workspace.upcomingDue.total > 0 && <DueStrip due={workspace.upcomingDue} />}
 
       {focusQuery.error && workspace && (
         <div className="inline-retry-banner" role="alert">
